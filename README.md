@@ -25,8 +25,8 @@ everywhere.
 
 ## Current release
 
-The latest stable release is **v0.1.10**. See
-[`docs/release-v0.1.10.md`](docs/release-v0.1.10.md) for that release's highlights
+The latest stable release is **v0.1.11**. See
+[`docs/release-v0.1.11.md`](docs/release-v0.1.11.md) for that release's highlights
 and validation notes.
 
 ## Installation

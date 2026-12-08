@@ -117,6 +117,12 @@ The bounded image-composition and save/history ticket packages are included.
 QuickShell remains explicitly deferred because no
 concrete non-Noctalia journey currently justifies it.
 
+## Released: v0.1.11
+
+Released with a scriptable CLI for agents (`--skills`, `--headless`), faster
+frozen capture and cropping, and Preview, overlay, and notification fixes. See
+`docs/release-v0.1.11.md`. GNOME and KDE portal journeys remain unvalidated.
+
 ## Current non-goals
 
 - exposing placeholders for unfinished features;

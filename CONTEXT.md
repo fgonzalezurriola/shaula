@@ -4,13 +4,13 @@ Last updated: 2026-12-08
 
 ## Current release
 
-The current development release is **v0.1.10**. The production application,
+The current release is **v0.1.11**. The production application,
 helpers, tests, packaging, and release workflows are implemented in C and built
 with Meson. The earlier v0.1.6 image-composition proposal is retained only as
 historical design input in `docs/plan-v0.1.6.md`; the bounded composition and
 expandable-canvas implementation is part of this release.
 
-The release notes are in `docs/release-v0.1.9.md`. The release procedure and AUR
+The release notes are in `docs/release-v0.1.11.md`. The release procedure and AUR
 finalization steps are in `docs/releasing.md`.
 
 ADR-0005 records the bounded expandable-canvas contracts for image composition.
@@ -308,10 +308,10 @@ and `docs/release-<tag>.md` exists with the matching heading.
 ## AUR state
 
 Tag release CI publishes both `aur/shaula` and `aur/shaula-bin` to the AUR as
-`0.1.9-1`, with final immutable checksums and regenerated `.SRCINFO` files in
+`<version>-1`, with final immutable checksums and regenerated `.SRCINFO` files in
 the temporary AUR clones.
 
-- `shaula` builds the Meson/C source tree from tag `v0.1.9` on x86_64 and
+- `shaula` builds the Meson/C source tree from the release tag on x86_64 and
   AArch64.
 - `shaula-bin` selects the matching x86_64 or AArch64 release archive and
   installs the complete manifest-backed payload.
@@ -529,11 +529,11 @@ Live Niri validation:
   process termination and capture-lock cleanup were verified.
 
 GNOME and KDE interactive portal/graphical validation is **not checked for the
-current implementation**. v0.1.9 ships without claiming those journeys passed.
+current implementation**. v0.1.11 ships without claiming those journeys passed.
 
 ## Release boundary
 
-The `v0.1.9` release commit and tag publish the completed work described above.
+The `v0.1.11` release commit and tag publish the completed work described above.
 The release workflow gates publication on optimized x86_64 and QEMU-backed
-AArch64 archives. GNOME and KDE portal journeys remain unvalidated, and v0.1.9
+AArch64 archives. GNOME and KDE portal journeys remain unvalidated, and v0.1.11
 does not claim that they passed.

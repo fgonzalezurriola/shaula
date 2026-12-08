@@ -329,6 +329,6 @@ timestamps and a repeatable test establish a Shaula causal path. Do not infer
 causality from a delayed compositor failure alone.
 
 GNOME and KDE interactive portal/graphical validation is not checked for the
-v0.1.9 implementation. The release notes must state that gap. Do not report the
+current implementation. The release notes must state that gap. Do not report the
 journeys as passed until preference rebinding, activation, and persistence have
 been exercised in both sessions.
