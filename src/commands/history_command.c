@@ -1,5 +1,6 @@
 #include "commands.h"
 
+#include "runtime/capture_state.h"
 #include "support.h"
 
 #include <glib.h>
@@ -27,8 +28,9 @@ static void history_entry_free(gpointer data) {
 static GPtrArray *history_entries_load(void) {
   GPtrArray *entries = g_ptr_array_new_with_free_func(history_entry_free);
   g_autofree char *contents = NULL;
-  if (!g_file_get_contents("/tmp/shaula/history/latest.v1", &contents, NULL,
-                           NULL))
+  g_autofree char *history_path = shaula_capture_state_history_path(0);
+  if (history_path == NULL ||
+      !g_file_get_contents(history_path, &contents, NULL, NULL))
     return entries;
 
   g_auto(GStrv) lines = g_strsplit(contents, "\n", -1);
@@ -58,17 +60,38 @@ static GPtrArray *history_entries_load(void) {
   return entries;
 }
 
-static void history_entry_append_json(GString *output,
-                                      const HistoryEntry *entry) {
+/*
+ * Entry ids are 1-based positions with the newest capture first, so they shift
+ * whenever a new capture is recorded.
+ */
+static void history_entry_append_json(GString *output, const GPtrArray *entries,
+                                      guint index) {
+  const HistoryEntry *entry = g_ptr_array_index(entries, index);
   g_autofree char *path = shaula_command_json_string(entry->path);
   g_autofree char *mime = shaula_command_json_string(entry->mime);
   g_autofree char *backend = shaula_command_json_string(entry->backend);
   g_autofree char *timestamp = shaula_command_json_string(entry->timestamp);
   g_string_append_printf(
       output,
-      "{\"path\":%s,\"mime\":%s,\"dimensions\":{\"width\":%u,"
+      "{\"id\":\"%u\",\"path\":%s,\"mime\":%s,\"dimensions\":{\"width\":%u,"
       "\"height\":%u},\"backend_used\":%s,\"timestamp\":%s}",
-      path, mime, entry->width, entry->height, backend, timestamp);
+      index + 1U, path, mime, entry->width, entry->height, backend, timestamp);
+}
+
+/*
+ * Accepts "latest" or a 1-based decimal id. Anything else, including an id past
+ * the last entry, is ERR_HISTORY_ENTRY_NOT_FOUND for the caller.
+ */
+static gboolean history_index_from_id(const char *id, guint count,
+                                      guint *out_index) {
+  guint64 position = 1U;
+  if (count == 0U)
+    return FALSE;
+  if (!g_str_equal(id, "latest") &&
+      !g_ascii_string_to_unsigned(id, 10U, 1U, count, &position, NULL))
+    return FALSE;
+  *out_index = (guint)position - 1U;
+  return TRUE;
 }
 
 int shaula_history_command_run(int argc, char **argv) {
@@ -111,12 +134,15 @@ int shaula_history_command_run(int argc, char **argv) {
     if (id == NULL)
       return shaula_command_write_error("history show", "ERR_CLI_USAGE",
                                         "--id is required", "{}");
-    if (!g_str_equal(id, "latest") || entries->len == 0)
+    guint index = 0U;
+    if (!history_index_from_id(id, entries->len, &index))
       return shaula_command_write_error(
           "history show", "ERR_HISTORY_ENTRY_NOT_FOUND",
           "history entry was not found", "{}");
-    GString *result = g_string_new("{\"id\":\"latest\",\"entry\":");
-    history_entry_append_json(result, g_ptr_array_index(entries, 0));
+    g_autofree char *id_json = shaula_command_json_string(id);
+    GString *result = g_string_new(NULL);
+    g_string_append_printf(result, "{\"id\":%s,\"entry\":", id_json);
+    history_entry_append_json(result, entries, index);
     g_string_append_c(result, '}');
     int status =
         shaula_command_write_success("history show", result->str, "[]");
@@ -128,7 +154,7 @@ int shaula_history_command_run(int argc, char **argv) {
   for (guint i = 0; i < entries->len; i++) {
     if (i > 0)
       g_string_append_c(result, ',');
-    history_entry_append_json(result, g_ptr_array_index(entries, i));
+    history_entry_append_json(result, entries, i);
   }
   g_string_append(result, "]}");
   int status =

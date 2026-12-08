@@ -8,6 +8,7 @@
 
 #define SHAULA_CLIPBOARD_MAX_PNG_BYTES (128U * 1024U * 1024U)
 #define SHAULA_CLIPBOARD_MAX_TEXT_BYTES (4U * 1024U * 1024U)
+#define SHAULA_CLIPBOARD_MAX_STDERR_BYTES (64U * 1024U)
 #define SHAULA_CLIPBOARD_READY_LINE "READY shaula-clipboard/1\n"
 #define SHAULA_PROVIDER_EXIT_UNAVAILABLE 35U
 
@@ -166,6 +167,55 @@ ShaulaClipboardStatus shaula_clipboard_publish_text(const char *text,
     return SHAULA_CLIPBOARD_STATUS_INVALID_ARGUMENT;
   return publish_bytes("text/plain;charset=utf-8", (const guint8 *)text,
                        (gsize)length, SHAULA_CLIPBOARD_MAX_TEXT_BYTES);
+}
+
+static ShaulaClipboardStatus
+png_output_status(const ShaulaProcessOutput *output) {
+  static const guint8 signature[] = {0x89U, 'P',   'N',   'G',
+                                     0x0dU, 0x0aU, 0x1aU, 0x0aU};
+  /* wl-paste exits nonzero when the selection offers no image/png. */
+  if (output->term_kind != SHAULA_PROCESS_TERM_EXITED ||
+      output->term_value != 0U)
+    return SHAULA_CLIPBOARD_STATUS_READ_FAILED;
+  if (output->stdout_bytes.length < sizeof(signature) ||
+      memcmp(output->stdout_bytes.data, signature, sizeof(signature)) != 0)
+    return SHAULA_CLIPBOARD_STATUS_READ_FAILED;
+  return SHAULA_CLIPBOARD_STATUS_OK;
+}
+
+ShaulaClipboardStatus
+shaula_clipboard_read_png_to_file(const char *output_path) {
+  if (output_path == NULL || *output_path == '\0')
+    return SHAULA_CLIPBOARD_STATUS_INVALID_ARGUMENT;
+  if (env_flag_disabled("SHAULA_CLIPBOARD_AVAILABLE"))
+    return SHAULA_CLIPBOARD_STATUS_UNAVAILABLE;
+
+  g_autofree char *wl_paste = shaula_executable_resolve_helper(
+      "SHAULA_WL_PASTE_BIN", "wl-paste");
+  if (wl_paste == NULL)
+    return SHAULA_CLIPBOARD_STATUS_UNAVAILABLE;
+  const char *argv[] = {wl_paste, "--no-newline", "--type", "image/png", NULL};
+  ShaulaProcessOutput output = {0};
+  ShaulaProcessStatus process_status = shaula_process_run(
+      argv, NULL, SHAULA_CLIPBOARD_MAX_PNG_BYTES,
+      SHAULA_CLIPBOARD_MAX_STDERR_BYTES, &output);
+  if (process_status == SHAULA_PROCESS_STATUS_STREAM_TOO_LONG)
+    return SHAULA_CLIPBOARD_STATUS_PAYLOAD_TOO_LARGE;
+  if (process_status != SHAULA_PROCESS_STATUS_OK)
+    return process_status_is_spawn_failure(process_status)
+               ? SHAULA_CLIPBOARD_STATUS_UNAVAILABLE
+               : SHAULA_CLIPBOARD_STATUS_IO_FAILED;
+
+  ShaulaClipboardStatus status = png_output_status(&output);
+  if (status == SHAULA_CLIPBOARD_STATUS_OK) {
+    g_autofree char *parent = g_path_get_dirname(output_path);
+    if (g_mkdir_with_parents(parent, 0755) != 0 ||
+        !g_file_set_contents(output_path, output.stdout_bytes.data,
+                             (gssize)output.stdout_bytes.length, NULL))
+      status = SHAULA_CLIPBOARD_STATUS_IO_FAILED;
+  }
+  shaula_process_output_clear(&output);
+  return status;
 }
 
 int32_t shaula_clipboard_provider_available(void) {

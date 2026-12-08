@@ -1,6 +1,6 @@
 # Shaula Context
 
-Last updated: 2026-11-06
+Last updated: 2026-12-08
 
 ## Current release
 
@@ -41,6 +41,55 @@ labels while preserving the existing shortcuts and 24-entry history bound.
 The CLI also accepts `shaula run` as a compatibility alias for `shaula launch`;
 the desktop entry continues to use `launch`.
 
+## CLI and agent contract
+
+`src/commands/meta_command.c` owns the plain-text meta commands: `--help`/`-h`/
+`help`, `--version`/`-V`/`version`, and `--skills`/`skills`. Extra arguments
+return `ERR_CLI_USAGE`. The version is compiled from the Meson project version
+through `SHAULA_VERSION`. `--skills` prints an installable `SKILL.md`; update it
+and the help text whenever capture flags change. `shaula settings --json` links
+to both and advertises captures with `--no-preview --no-copy --no-save
+--no-notify`.
+
+- `--no-copy`, `--no-save`, and `--no-notify` override the configured
+  after-capture behavior. Captures still enter local history and the
+  recent-captures cache.
+- `--output-name <name>` (fullscreen, focused) passes the output to `grim -o`
+  without resolving focus. An unknown output returns
+  `ERR_CAPTURE_BACKEND_UNAVAILABLE`.
+- `--geometry "X,Y WxH"` (area, quick) uses global logical coordinates, never
+  launches the overlay or frozen source, and does not replace `previous-area`.
+- Without `--output-name`, native fullscreen and focused captures probe focus on
+  Niri, Sway, and Hyprland (`hyprctl monitors -j`). When no focused output can be
+  resolved they capture every output and add the `focused_output_unavailable`
+  warning.
+- `capture window` always returns `ERR_CAPTURE_MODE_UNSUPPORTED`, with or without
+  `--window-id`, and is not listed in `--help`.
+- Misused or malformed targeting flags return `ERR_CLI_USAGE`. On the portal
+  backend both return `ERR_CAPTURE_MODE_UNSUPPORTED` with the flag in details.
+- `latency_ms` is the measured time for backend capture plus PNG validation.
+- `--dry-run` only affects area, quick, and previous-area; fullscreen and
+  all-screens still capture.
+
+`floating_relative_to` is validated on CLI save, load, and persistence. Preflight
+takes `retryable` from the error taxonomy and escapes the compositor label. The
+recent-captures cache ignores symlinks and orders by nanosecond mtime. Config
+saves keep the newest 5 regular `config.toml.shaula-backup-*` files.
+
+Focused-output probes, Preview helper results, and Settings `config show` input
+are parsed with JSON-GLib. Duplicate keys resolve to the last value and an
+escaped NUL ends the string. Ubuntu 24.04 CI uses JSON-GLib 1.8, which accepts
+more malformed input than 1.10, so tests only assert syntax errors both reject.
+Settings now decodes JSON escapes in paths.
+
+The agent CLI change passed `./dev check` and `./dev strict-check` (36 tests each, before
+the suite was trimmed),
+`git diff --check`, and live Niri captures with `--geometry` and `--output-name`
+that left `previous-area` and the screenshots folder unchanged. Portal behavior
+was checked only through a forced backend, not on GNOME or KDE. The Hyprland and
+no-focus fallback routes were checked with stub `hyprctl` and `grim` binaries,
+not on those compositors.
+
 ## Runtime architecture
 
 Shaula's capture, Preview, Settings, and CLI commands remain short-lived. ADR-0004
@@ -54,11 +103,19 @@ Capture routing follows ADR-0003:
 - Other supported Wayland sessions use the Screenshot portal route.
 - Missing or unavailable routes return deterministic errors.
 - The release and installer payload includes the CLI, overlay, Preview,
-  Settings, shortcut provider, portal screenshot helper, crop helper, clipboard
-  provider, desktop entry, icons, Noctalia integration, and release manifest.
+  Settings, shortcut provider, portal screenshot helper, crop helper, desktop
+  entry, icons, Noctalia integration, and release manifest.
 
 The `./dev` live commands export build-tree helper paths explicitly, so they
 exercise the current checkout rather than relying on a previous local install.
+
+The GTK surfaces are split by responsibility: annotations into model, `_hit`, and
+`_render`; the Preview canvas into input, `_tools`, and `_render`; Settings into
+`native_gtk_settings.c` plus `settings_ui_{sections,shortcuts}.c`; and the overlay
+into `native_gtk_overlay.c` plus `overlay_{render,toolbar}.c`. Each helper's entry
+point owns one UI state instance and passes it through `user_data`; there are no
+file-global UI singletons. Internal headers (`*_internal.h`, `settings_ui.h`,
+`overlay_ui.h`) are private to those modules.
 
 The generic shortcut module is shared by Settings, `shaula setup`, and explicit
 `shaula shortcuts` commands. It prefers a verified XDG GlobalShortcuts portal
@@ -127,7 +184,20 @@ publication reported success while the clipboard retained unrelated MIME types.
 The temporary reproduction was removed without adding regression tests.
 Interactive editor and Save As dialog validation remain pending.
 
-Deterministic clipboard outcomes are:
+`clipboard import-image` reads the current Wayland clipboard with
+`wl-paste --no-newline --type image/png` (`SHAULA_WL_PASTE_BIN` overrides it).
+Disabled clipboard or a `wl-paste` that cannot start returns
+`ERR_CLIPBOARD_UNAVAILABLE`; no image, non-PNG bytes, more than 128 MiB, or an
+unwritable destination returns `ERR_CLIPBOARD_IMPORT_INVALID`. Without
+`--output` the PNG goes to the runtime capture directory as
+`imported-<datetime>.png`. The Noctalia adapter's `open-clipboard-image` action
+uses this command; there is no clipboard state file.
+
+The GTK `shaula-clipboard-provider` binary and its D-Bus handoff are removed.
+`install.sh --uninstall` still deletes the binary left by releases up to
+v0.1.10. `SHAULA_CLIPBOARD_PROVIDER_BIN` remains only as a test seam.
+
+Deterministic outcomes of that test seam are:
 
 - provider exit code 35: clipboard unavailable;
 - provider spawn failure: clipboard unavailable;
@@ -137,27 +207,18 @@ Deterministic clipboard outcomes are:
 - text-copy failures: text-specific user-facing messages;
 - readiness protocol stays off caller stdout and diagnostics remain on stderr.
 
-Provider replacement implements ADR-0003 with a private session-bus
-prepare/commit protocol and a unique clipboard MIME marker. For v0.1.6
-providers, provider A remains alive until provider B:
+`assert-command-compatibility.sh` is the only remaining user of this seam.
 
-1. owns the Wayland clipboard;
-2. owns `dev.shaula.ClipboardProvider`;
-3. emits readiness.
+## Capture history
 
-Only then does B commit A's exit. Failure or timeout by B lets A retain or
-restore its valid selection. Clipboard replacement without the prepared marker
-is external replacement and terminates the active provider.
-
-A provider from before v0.1.6 has no handoff object. That one-time upgrade case
-is detected explicitly and replaced through the legacy clipboard/name-loss
-behavior, preventing an older provider from making all future clipboard copies
-unavailable. All v0.1.6-to-v0.1.6 replacements use the ordered protocol.
-
-Focused lifecycle and multi-process tests cover unavailable exit, spawn failure,
-malformed readiness, timeout cleanup, no late clipboard claim, generic provider
-failure, detached successful lifetime, stdout isolation, text error wording,
-ordered replacement, failed replacement, and legacy-provider upgrade.
+`shaula_capture_state_history_path()` owns the history location:
+`SHAULA_HISTORY_FILE` when set, otherwise
+`$XDG_STATE_HOME/shaula/history/latest.v1` (default `~/.local/state`). Writers
+create missing parents with mode 0700. Entries carry a 1-based string `id` with
+`"1"` the newest, so ids shift after each capture. `history show --id` accepts
+`latest` or such an id; anything else returns `ERR_HISTORY_ENTRY_NOT_FOUND`.
+History survives reboots, but unsaved captures in the runtime directory do not,
+so an entry's `path` can be missing.
 
 ## Release artifacts and installer
 
@@ -311,6 +372,16 @@ workflow replaces those markers only in writable AUR clones before pushing.
   declared dependency installation to pacman and its hooks emit red warnings for
   missing capture infrastructure; the portable installer checks requirements
   before writing user files and renders fatal diagnostics in red on a terminal.
+
+## Test suite
+
+`./dev check`, `./dev strict-check`, and `./dev sanitize-check` each run 11 Meson
+tests: 8 `unit` tests in `tests/unit/` and 3 `contract` tests in `scripts/qa/`.
+`.github/workflows/c-build.yml` runs the 8 `unit` tests plus the self-contained
+`command-compatibility` contract test. The Zig-port micro-unit tests, legacy integration, E2E, and benchmark scripts,
+and `tests/fixtures/` are removed. `scripts/qa/` keeps only scripts run by Meson,
+release CI, or `./dev qa`; its README lists them. The 36-test counts below
+predate this trim.
 
 ## Verified release state
 

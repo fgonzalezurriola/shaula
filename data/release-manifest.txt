@@ -6,7 +6,6 @@ bin/shaula-launcher
 bin/shaula-shortcut-provider
 bin/shaula-crop-image
 bin/shaula-portal-screenshot
-bin/shaula-clipboard-provider
 share/applications/shaula.desktop
 share/icons/hicolor/48x48/apps/shaula.png
 share/icons/hicolor/64x64/apps/shaula.png

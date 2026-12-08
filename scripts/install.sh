@@ -340,12 +340,16 @@ uninstall_payload() {
     done < "$INSTALLED_MANIFEST"
   else
     for binary in shaula shaula-overlay shaula-preview shaula-settings \
-      shaula-shortcut-provider shaula-crop-image shaula-portal-screenshot \
-      shaula-clipboard-provider; do
+      shaula-shortcut-provider shaula-crop-image shaula-portal-screenshot; do
       remove_path "${XDG_BIN_HOME}/${binary}"
     done
     remove_path "${XDG_DATA_HOME}/applications/shaula.desktop"
     remove_path "${XDG_DATA_HOME}/shaula/integrations/noctalia/shaula"
+  fi
+  # Releases up to v0.1.10 shipped this helper; newer manifests do not list it.
+  retired_provider="${XDG_BIN_HOME}/shaula-clipboard-provider"
+  if [ -e "$retired_provider" ] || [ -L "$retired_provider" ]; then
+    remove_path "$retired_provider"
   fi
   remove_path "$INSTALLED_MANIFEST"
   refresh_desktop_caches

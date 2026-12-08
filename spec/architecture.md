@@ -96,12 +96,12 @@ pixels.
 #### History family
 
 - `shaula history list --json`
-- `shaula history show --json --id <entry_id>`
+- `shaula history show --json --id <latest|N>` (`1` is the newest entry)
 
 #### Clipboard family
 
 - `shaula clipboard copy-image --json --input <path>`
-- `shaula clipboard import-image --json [--output <path>]`
+- `shaula clipboard import-image --json [--output <path>]` (reads the current Wayland clipboard PNG)
 
 ### Stable JSON Response Shape
 
@@ -518,25 +518,25 @@ focused output. It must not probe compositor/backend state again.
 - Niri executes exactly `niri msg -j focused-output`, with stdout limited to
   8192 bytes and stderr to 1024 bytes. Sway executes exactly
   `swaymsg -t get_outputs -r`, with stdout limited to 65536 bytes and stderr to
-  1024 bytes. Other compositors return no output without spawning a process.
+  1024 bytes. Hyprland executes exactly `hyprctl monitors -j` with the Sway
+  limits. Other compositors return no output without spawning a process.
 - Spawn and lookup errors, stream-limit failures, nonzero or signaled exits,
   empty output, malformed JSON, and incomplete typed results are advisory
   absence. Focused-output probing never creates a public `ERR_*` error and does
   not own backend selection or command-level fallback decisions.
 - The Niri result is one object with required nonempty string `name`. The Sway
-  result is one array of objects with required string `name` and optional boolean
+  and Hyprland result is one array of objects with required string `name` and optional boolean
   `focused`, defaulting false; the first focused nonempty name wins, but every
-  later item is still validated. Unknown fields are validated and ignored.
-- Decoded known keys are unique, including escaped spellings. Wrong known types,
-  missing required fields, invalid UTF-8, raw control bytes, malformed escapes,
-  unpaired surrogates, malformed numbers, wrong root types, and trailing input
-  invalidate the probe. Escaped NUL and valid surrogate pairs are decoded into
-  the explicit-length output exactly.
-- Probe-process and parser allocation failures remain advisory absence.
+  later item is still validated. Unknown fields are ignored.
+- JSON-GLib parses the payload. Syntax errors it reports, invalid UTF-8, wrong
+  known types, missing required fields, and wrong root types invalidate the
+  probe. Duplicate keys resolve to the last value, and an escaped NUL ends the
+  decoded name.
+- Probe-process failures remain advisory absence.
   Allocation of the final selected name is the only out-of-memory status
   propagated to a caller.
 - A present result is an independent GLib-owned byte buffer with authoritative
-  length and trailing-NUL storage. It may contain an embedded NUL and must be
+  length and trailing-NUL storage. It must be
   released through `shaula_focused_output_result_clear()`. Replacement and
   repeated cleanup are safe.
 - Explore, capture lifecycle, and overlay selection include the C header
@@ -801,7 +801,8 @@ focused output. It must not probe compositor/backend state again.
   unrelated Settings save. Missing known fields/sections are appended;
   intentionally cleared nullable floating coordinates are removed.
 - New files use canonical serialization. Changed existing files receive a
-  unique timestamped backup before atomic temporary-file replacement.
+  unique timestamped backup before atomic temporary-file replacement. The newest
+  5 regular backup files are kept; pruning failures do not fail the save.
 - `src/commands/config_command.c` owns command-level config orchestration and
   JSON envelopes; `config_command_support.c` owns Niri rendering shared with
   Setup.
@@ -830,15 +831,13 @@ focused output. It must not probe compositor/backend state again.
 - `preview/preview_result.{c,h}` owns exact Preview action values/tokens and the
   complete final helper JSON parser. The parser receives a borrowed byte span
   with an explicit length and trims only outer ASCII space, tab, carriage return,
-  and newline. It requires one JSON object and rejects malformed or trailing
-  input, non-object roots, duplicate decoded keys at any depth, invalid UTF-8,
-  unpaired surrogates, and raw embedded NUL. Known fields remain optional;
-  missing or wrong-typed fields use defaults, unknown fields are validated then
-  ignored, and unknown action strings map to `unknown` for forward compatibility.
-  Escaped `saved_path` strings are decoded byte-exactly and may contain embedded
-  NUL. A nonempty result is GLib-owned, length-bearing, trailing-NUL storage that
+  and newline. It requires a JSON object root and rejects syntax errors reported
+  by JSON-GLib, non-object roots, invalid UTF-8, and raw embedded NUL. Known
+  fields remain optional; missing or wrong-typed fields use defaults, duplicate
+  keys resolve to the last value, unknown fields are ignored, and unknown action strings map to `unknown` for forward compatibility.
+  Escaped `saved_path` strings are decoded and end at an escaped NUL. A nonempty result is GLib-owned, length-bearing, trailing-NUL storage that
   is released through `shaula_preview_result_clear()`; inputs and action-token
-  spans are borrowed. Allocation failure is explicit and outputs remain
+  spans are borrowed. Outputs remain
   initialized and clearable on every outcome. The Preview command and capture
   command copy the optional path into caller-owned storage before C cleanup and
   preserve helper exit handling, `ERR_PREVIEW_RESULT_INVALID`, notifications,
@@ -846,7 +845,7 @@ focused output. It must not probe compositor/backend state again.
 - `preview/preview_edit_session.{c,h}` owns annotation queries, edit
   begin/finish policy, selection clearing, undo/redo snapshots, gesture history,
   and operation cancellation. GTK modules submit edit intents and render state;
-  annotation variant rules remain in `preview_annotations.c`.
+  annotation variant rules remain in the `preview_annotations*.c` modules.
 - `preview/preview_tool_defaults.{c,h}` owns per-tool last-used HUD defaults,
   tolerant INI loading, debounced dirty-key persistence, and cross-preview file
   locking. Inspector/widget state remains in `preview_properties_hud.*`.

@@ -8,8 +8,7 @@ icons, helpers, and user-integration contracts.
 Immutable application files are owned by Meson, packages, release archives, and
 the public installer:
 
-- `shaula` and all bundled helpers, including `shaula-clipboard-provider` and
-  `shaula-shortcut-provider`;
+- `shaula` and all bundled helpers, including `shaula-shortcut-provider`;
 - the canonical `data/shaula.desktop` launcher;
 - application icons and Preview runtime action icons;
 - `data/release-manifest.txt`;
@@ -69,8 +68,8 @@ binary is not executable.
 
 The payload includes:
 
-- `shaula`, overlay, Preview, Settings, crop, portal screenshot,
-  shortcut-provider, and clipboard-provider executables;
+- `shaula`, overlay, Preview, Settings, crop, portal screenshot, and
+  shortcut-provider executables;
 - the desktop entry with direct capture and Settings actions;
 - fixed-size and scalable application icons;
 - all Preview symbolic action icons;
@@ -229,8 +228,7 @@ the checked x86_64 or AArch64 release archive selected by makepkg. Both
 `.SRCINFO` files must be regenerated whenever their PKGBUILD metadata changes.
 
 The binary package installs the complete archive payload, including
-`shaula-clipboard-provider` and `shaula-shortcut-provider`, rather than recreating
-the desktop entry or icons.
+`shaula-shortcut-provider`, rather than recreating the desktop entry or icons.
 
 ### Automated AUR publication
 

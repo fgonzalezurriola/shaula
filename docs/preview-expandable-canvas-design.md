@@ -286,7 +286,7 @@ Every use of screenshot dimensions must be classified as one of:
 Known areas requiring audit:
 
 - `preview_state.c` dimension helpers;
-- `preview_canvas.c` draw and point clamping;
+- `preview_canvas_render.c` drawing and `preview_canvas.c` point clamping;
 - `preview_gesture.c` movement and resize constraints;
 - `preview_system_clipboard.c` insertion placement;
 - `preview_paste_placement.*`;

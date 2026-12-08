@@ -1,3 +1,6 @@
+/* lstat() and st_mtim are POSIX, not ISO C11. */
+#define _POSIX_C_SOURCE 200809L
+
 #include "recent_captures.h"
 
 #include <gio/gio.h>
@@ -8,7 +11,7 @@
 
 typedef struct {
   char *path;
-  gint64 modified;
+  gint64 modified_ns;
   guint64 size;
 } RecentEntry;
 
@@ -30,16 +33,17 @@ static char *recent_directory(void) {
 static gint compare_recent_newest(gconstpointer left, gconstpointer right) {
   const RecentEntry *a = *(RecentEntry *const *)left;
   const RecentEntry *b = *(RecentEntry *const *)right;
-  if (a->modified > b->modified)
+  if (a->modified_ns > b->modified_ns)
     return -1;
-  if (a->modified < b->modified)
+  if (a->modified_ns < b->modified_ns)
     return 1;
-  return g_strcmp0(a->path, b->path);
+  /* Filenames embed the capture time, so descending keeps newest first. */
+  return g_strcmp0(b->path, a->path);
 }
 
 static GPtrArray *entries_load(const char *directory, GError **error) {
   /* Loads only regular PNG files so cache metadata cannot expose arbitrary
-   * paths as composition sources. */
+   * paths as composition sources. lstat keeps symlinks out of that set. */
   GPtrArray *entries = g_ptr_array_new_with_free_func(recent_entry_free);
   g_autoptr(GDir) dir = g_dir_open(directory, 0, error);
   if (dir == NULL)
@@ -51,11 +55,13 @@ static GPtrArray *entries_load(const char *directory, GError **error) {
       continue;
     g_autofree char *path = g_build_filename(directory, name, NULL);
     GStatBuf file_stat = {0};
-    if (g_stat(path, &file_stat) != 0 || !S_ISREG(file_stat.st_mode))
+    if (g_lstat(path, &file_stat) != 0 || !S_ISREG(file_stat.st_mode))
       continue;
     RecentEntry *entry = g_new0(RecentEntry, 1);
     entry->path = g_steal_pointer(&path);
-    entry->modified = (gint64)file_stat.st_mtime;
+    entry->modified_ns =
+        (gint64)file_stat.st_mtim.tv_sec * G_GINT64_CONSTANT(1000000000) +
+        (gint64)file_stat.st_mtim.tv_nsec;
     entry->size = file_stat.st_size > 0 ? (guint64)file_stat.st_size : 0;
     g_ptr_array_add(entries, entry);
   }

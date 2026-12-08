@@ -45,13 +45,13 @@ void shaula_focused_output_result_clear(ShaulaFocusedOutputResult *result);
 /*
  * Resolves the advisory focused output used by monitor-scoped capture and
  * overlay placement. Environment pointers are borrowed for this synchronous
- * call. A successful present name is GLib-owned, length-bearing, may contain an
- * embedded NUL decoded from JSON, and must be cleared with
- * shaula_focused_output_result_clear().
+ * call. A successful present name is GLib-owned, length-bearing, NUL-terminated,
+ * and must be cleared with shaula_focused_output_result_clear().
  *
  * A nonempty ASCII-trimmed SHAULA_OVERLAY_OUTPUT_NAME wins. Otherwise Niri is
- * probed with `niri msg -j focused-output`, and Sway with
- * `swaymsg -t get_outputs -r`. Spawn failures, nonzero exits, output-limit
+ * probed with `niri msg -j focused-output`, Sway with
+ * `swaymsg -t get_outputs -r`, and Hyprland with `hyprctl monitors -j`. Other
+ * compositors report absence without a probe. Spawn failures, nonzero exits, output-limit
  * failures, and malformed or incomplete JSON are best-effort absence, not
  * public ERR_* failures. Only allocation of the final returned name is reported
  * as OUT_OF_MEMORY.

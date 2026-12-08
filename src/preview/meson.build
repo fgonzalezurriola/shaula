@@ -2,14 +2,14 @@ shaula_preview_result_c = static_library(
   'shaula-preview-result-c',
   'preview_result.c',
   include_directories: shaula_preview_include,
-  dependencies: glib_dep,
+  dependencies: [glib_dep, json_glib_dep],
   install: false,
 )
 
 shaula_preview_result_dep = declare_dependency(
   link_with: shaula_preview_result_c,
   include_directories: shaula_preview_include,
-  dependencies: glib_dep,
+  dependencies: [glib_dep, json_glib_dep],
 )
 
 shaula_preview_geometry_c = static_library(
@@ -26,48 +26,6 @@ shaula_preview_geometry_dep = declare_dependency(
   dependencies: [glib_dep, math_dep],
 )
 
-shaula_preview_image_io_c = static_library(
-  'shaula-preview-image-io-c',
-  'preview_image_io.c',
-  include_directories: shaula_preview_include,
-  dependencies: glib_dep,
-  install: false,
-)
-
-shaula_preview_image_io_dep = declare_dependency(
-  link_with: shaula_preview_image_io_c,
-  include_directories: shaula_preview_include,
-  dependencies: glib_dep,
-)
-
-shaula_preview_clipboard_c = static_library(
-  'shaula-preview-clipboard-c',
-  'preview_clipboard.c',
-  include_directories: shaula_preview_include,
-  dependencies: [glib_dep, shaula_clipboard_dep],
-  install: false,
-)
-
-shaula_preview_clipboard_dep = declare_dependency(
-  link_with: shaula_preview_clipboard_c,
-  include_directories: shaula_preview_include,
-  dependencies: [glib_dep, shaula_clipboard_dep],
-)
-
-shaula_preview_notify_c = static_library(
-  'shaula-preview-notify-c',
-  'preview_notify.c',
-  include_directories: shaula_preview_include,
-  dependencies: [glib_dep, shaula_runtime_dep],
-  install: false,
-)
-
-shaula_preview_notify_dep = declare_dependency(
-  link_with: shaula_preview_notify_c,
-  include_directories: shaula_preview_include,
-  dependencies: [glib_dep, shaula_runtime_dep],
-)
-
 shaula_preview_sources = files(
   'native_gtk_preview.c',
   'preview_actions.c',
@@ -77,7 +35,11 @@ shaula_preview_sources = files(
   'preview_action_callbacks.c',
   'preview_annotation_editor.c',
   'preview_annotations.c',
+  'preview_annotations_hit.c',
+  'preview_annotations_render.c',
   'preview_canvas.c',
+  'preview_canvas_render.c',
+  'preview_canvas_tools.c',
   'preview_commands.c',
   'preview_composition.c',
   'preview_document.c',

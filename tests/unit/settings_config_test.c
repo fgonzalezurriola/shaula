@@ -235,7 +235,7 @@ static void test_complete_config_json(void) {
       "\"width\":1234,\"height\":777,"
       "\"default_column_display\":\"custom-columns\","
       "\"floating_position\":{\"x\":-45,\"y\":67,"
-      "\"relative_to\":\"bottom-right\"}}}}}}}";
+      "\"relative_to\":\"bottom-right\"}}}}}}";
 
   ShaulaSettingsConfig config = {0};
   shaula_settings_config_init_defaults(&config);
@@ -302,7 +302,7 @@ static void test_missing_wrong_and_malformed_fields(void) {
 
   g_assert_true(shaula_settings_config_from_show_json(
       "malformed prefix \"width\":-42 trailing", &config));
-  g_assert_cmpint(config.width, ==, -42);
+  g_assert_cmpint(config.width, ==, 777);
   shaula_settings_config_clear(&config);
 }
 
@@ -353,24 +353,19 @@ static void test_unknown_mappings_ranges_and_empty_strings(void) {
   shaula_settings_config_clear(&config);
 }
 
-static void test_first_match_and_substring_collision_contract(void) {
+static void test_section_lookup_and_malformed_documents(void) {
   ShaulaSettingsConfig config = {0};
   shaula_settings_config_init_defaults(&config);
 
   config.width = 700;
   g_assert_true(shaula_settings_config_from_show_json(
       "{\"note\":\"malformed \"width\":123 text\",\"width\":900}", &config));
-  g_assert_cmpint(config.width, ==, 123);
+  g_assert_cmpint(config.width, ==, 700);
 
   config.width = 700;
   g_assert_true(shaula_settings_config_from_show_json(
       "{\"other\":{\"width\":222},\"preview\":{\"width\":900}}", &config));
-  g_assert_cmpint(config.width, ==, 222);
-
-  config.width = 700;
-  g_assert_true(shaula_settings_config_from_show_json(
-      "{\"width\":321,\"width\":654}", &config));
-  g_assert_cmpint(config.width, ==, 321);
+  g_assert_cmpint(config.width, ==, 900);
 
   config.width = 700;
   g_assert_true(shaula_settings_config_from_show_json(
@@ -379,28 +374,28 @@ static void test_first_match_and_substring_collision_contract(void) {
   shaula_settings_config_clear(&config);
 }
 
-static void test_string_escape_non_decoding_contract(void) {
+static void test_string_escapes_are_decoded(void) {
   g_autofree char *path =
       shaula_settings_config_path_from_show_json("{\"path\":\"one\\\"two\"}");
-  g_assert_cmpstr(path, ==, "one\\");
+  g_assert_cmpstr(path, ==, "one\"two");
 
   ShaulaSettingsConfig config = {0};
   shaula_settings_config_init_defaults(&config);
   g_assert_true(shaula_settings_config_from_show_json(
       "{\"default_column_display\":\"alpha\\\"beta\","
-      "\"save_folder\":\"folder\\name\"}",
+      "\"save_folder\":\"folder\\\\name\"}",
       &config));
-  g_assert_cmpstr(config.column_display, ==, "alpha\\");
+  g_assert_cmpstr(config.column_display, ==, "alpha\"beta");
   g_assert_cmpstr(config.save_folder, ==, "folder\\name");
   shaula_settings_config_clear(&config);
 }
 
-static void test_integer_prefix_and_boundary_contract(void) {
+static void test_integer_boundaries(void) {
   ShaulaSettingsConfig config = {0};
   shaula_settings_config_init_defaults(&config);
 
   g_assert_true(shaula_settings_config_from_show_json(
-      "{\"width\":+123abc,\"height\":-2147483648,\"x\":2147483647,"
+      "{\"width\":123,\"height\":-2147483648,\"x\":2147483647,"
       "\"y\":-2147483648}",
       &config));
   g_assert_cmpint(config.width, ==, 123);
@@ -435,9 +430,7 @@ static void test_incomplete_after_mode_preserves_values(void) {
   g_assert_false(config.quick_save);
 
   g_assert_true(shaula_settings_config_from_show_json(
-      "{\"quick\":{\"skip_preview\":true},"
-      "\"quick\":{\"skip_preview\":false}}",
-      &config));
+      "{\"quick\":{\"skip_preview\":true}}", &config));
   g_assert_true(config.quick_skip_preview);
   shaula_settings_config_clear(&config);
 }
@@ -474,12 +467,12 @@ int main(int argc, char **argv) {
                   test_null_input_leaves_output_unchanged);
   g_test_add_func("/settings-config/unknown-ranges-empty-strings",
                   test_unknown_mappings_ranges_and_empty_strings);
-  g_test_add_func("/settings-config/first-match-substring-collisions",
-                  test_first_match_and_substring_collision_contract);
-  g_test_add_func("/settings-config/string-escape-non-decoding",
-                  test_string_escape_non_decoding_contract);
-  g_test_add_func("/settings-config/integer-prefix-boundaries",
-                  test_integer_prefix_and_boundary_contract);
+  g_test_add_func("/settings-config/section-lookup-malformed-documents",
+                  test_section_lookup_and_malformed_documents);
+  g_test_add_func("/settings-config/string-escapes-decoded",
+                  test_string_escapes_are_decoded);
+  g_test_add_func("/settings-config/integer-boundaries",
+                  test_integer_boundaries);
   g_test_add_func("/settings-config/incomplete-after-mode",
                   test_incomplete_after_mode_preserves_values);
   g_test_add_func("/settings-config/repeated-init-clear",

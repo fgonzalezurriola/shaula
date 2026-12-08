@@ -29,7 +29,7 @@ The canonical label for that route is `grim-wlroots`.
 | Feature | `grim-wlroots` | `portal-screenshot` |
 | --- | --- | --- |
 | Quick / Area | Shaula layer-shell overlay, then region capture | Desktop portal interactive picker; no Shaula overlay |
-| Fullscreen | Focused output through `grim -o` | Portal screenshot request |
+| Fullscreen | Focused output through `grim -o`; every output, with a warning, when focus cannot be resolved | Portal screenshot request |
 | All Screens | Compositor layout through `grim` | Not advertised |
 | Previous Area | Stored native geometry | Not advertised |
 | Window | Capability-gated; currently not advertised | Capability-gated; currently not advertised |

@@ -36,6 +36,7 @@ jobs:
             clang \
             dbus-daemon \
             git \
+            jq \
             librsvg2-bin \
             meson \
             ninja-build \
@@ -86,14 +87,16 @@ jobs:
         run: meson compile -C build-ci
 
       - name: Run tests
-        # Desktop contract fixtures depend on simulated Niri/Wayland state and
-        # belong to local QA rather than the headless GitHub runner.
-        run: meson test -C build-ci --print-errorlogs --no-suite contract
+        # Release and install contracts belong to local QA and the tag workflow;
+        # command-compatibility is self-contained and covers the CLI surface.
+        run: |
+          meson test -C build-ci --print-errorlogs --no-suite contract
+          meson test -C build-ci --print-errorlogs command-compatibility
 
       - name: Verify install payload
         run: |
           DESTDIR="${PWD}/build-ci/stage" meson install -C build-ci
-          for binary in shaula shaula-overlay shaula-preview shaula-settings shaula-shortcut-provider shaula-crop-image shaula-portal-screenshot shaula-clipboard-provider; do
+          for binary in shaula shaula-overlay shaula-preview shaula-settings shaula-shortcut-provider shaula-crop-image shaula-portal-screenshot; do
             test -x "build-ci/stage/usr/local/bin/${binary}"
           done
           test -f build-ci/stage/usr/local/share/applications/shaula.desktop

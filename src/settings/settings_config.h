@@ -36,8 +36,8 @@ typedef enum {
 } PositionPreset;
 
 /*
- * C ABI model consumed directly by native_gtk_settings.c. Field order and
- * enum values are stable. The four string fields are GLib-owned and are
+ * Model consumed directly by the Settings UI modules. Enum values are stable. The
+ * four string fields are GLib-owned and are
  * released by shaula_settings_config_clear(). All other fields are values.
  */
 typedef struct {
@@ -95,18 +95,20 @@ const char *shaula_settings_window_mode_text(WindowMode mode);
 char *shaula_settings_resolve_config_path(void);
 
 /*
- * Extracts the first literal `"path":"..."` value from borrowed JSON.
- * Returns a newly allocated GLib string, including an allocated empty string
- * for an empty value, or NULL for NULL/missing/unterminated input. Escapes are
- * intentionally not decoded because this preserves the existing bridge ABI.
+ * Reads the decoded `path` string from the `result` object of borrowed
+ * config-show JSON, or from the root when there is no envelope. Returns a newly
+ * allocated GLib string, including an allocated empty string for an empty
+ * value, or NULL for NULL, malformed, missing, or wrong-typed input.
  */
 char *shaula_settings_config_path_from_show_json(const char *json);
 
 /*
  * Applies recognized config-show fields from borrowed JSON to an initialized,
- * clearable config. NULL JSON returns FALSE without mutation. Every non-NULL
- * buffer returns TRUE, including malformed JSON; missing or malformed scalar
- * values preserve their existing values, while absent/null/invalid floating
+ * clearable config. Wrapper objects (`result`, `config`, and each section) may
+ * be omitted, in which case their fields are read from the parent. NULL JSON
+ * returns FALSE without mutation. Every non-NULL buffer returns TRUE; malformed
+ * JSON reads as an empty object. Missing, wrong-typed, or out-of-range values
+ * preserve their existing values, while absent/null/invalid floating
  * coordinates clear their corresponding `_set` flags. Unknown fields are
  * ignored. No input pointer is retained.
  */

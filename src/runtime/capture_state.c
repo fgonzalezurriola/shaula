@@ -1,6 +1,7 @@
 #include "capture_state.h"
 
 #include "capture_session_lock.h"
+#include "env.h"
 #include "paths.h"
 #include "previous_area_store.h"
 
@@ -148,6 +149,26 @@ char *shaula_capture_state_overlay_background_path(int64_t identity) {
   }
   return g_strdup_printf("%s/background-%" G_GINT64_FORMAT ".png", directory,
                          (gint64)identity);
+}
+
+char *shaula_capture_state_history_path(int32_t create_parent) {
+  ShaulaEnvSpan override = {0};
+  g_autofree char *path = NULL;
+
+  if (shaula_env_value_trimmed(g_getenv("SHAULA_HISTORY_FILE"), &override) ==
+      SHAULA_ENV_STATUS_VALID) {
+    path = g_strndup(override.data, override.length);
+  } else {
+    path = g_build_filename(g_get_user_state_dir(), "shaula", "history",
+                            "latest.v1", NULL);
+  }
+  if (create_parent != 0) {
+    g_autofree char *parent = g_path_get_dirname(path);
+    if (g_mkdir_with_parents(parent, 0700) != 0) {
+      return NULL;
+    }
+  }
+  return g_steal_pointer(&path);
 }
 
 ShaulaCaptureStateStatus

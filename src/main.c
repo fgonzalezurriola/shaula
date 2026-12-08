@@ -30,6 +30,14 @@ static const ShaulaCommandFamily COMMAND_FAMILIES[] = {
     {"setup", shaula_setup_command_run},
     {"notify", shaula_notify_command_run},
     {"capture", shaula_capture_command_run},
+    {"help", shaula_help_command_run},
+    {"--help", shaula_help_command_run},
+    {"-h", shaula_help_command_run},
+    {"version", shaula_version_command_run},
+    {"--version", shaula_version_command_run},
+    {"-V", shaula_version_command_run},
+    {"skills", shaula_skills_command_run},
+    {"--skills", shaula_skills_command_run},
 };
 
 int main(int argc, char **argv) {
@@ -45,6 +53,7 @@ int main(int argc, char **argv) {
 
   return shaula_command_write_error(argv[1], "ERR_CLI_USAGE",
                                     "unsupported command family; use `shaula` "
-                                    "or `shaula menu` for the graphical menu",
+                                    "or `shaula menu` for the graphical menu, "
+                                    "or `shaula --help` for CLI usage",
                                     "{}");
 }

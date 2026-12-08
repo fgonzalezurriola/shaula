@@ -47,7 +47,6 @@ portal_output="$(
 )"
 grep -q 'installed: verified Wayland capture route' <<<"${portal_output}"
 grep -q 'Shaula is ready' <<<"${portal_output}"
-test -x "${portal_root}/bin/shaula-clipboard-provider"
 test -x "${portal_root}/bin/shaula-shortcut-provider"
 test -f "${portal_root}/data/icons/hicolor/scalable/actions/shaula-copy-symbolic.svg"
 test ! -e "${portal_root}/data/icons/hicolor/scalable/apps/shaula.svg"

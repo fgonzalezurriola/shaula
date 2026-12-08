@@ -217,9 +217,10 @@ Naming and ownership:
 - tool: `SHAULA_TOOL_ERASER`
 - command: `SHAULA_PREVIEW_COMMAND_SET_TOOL_ERASER`
 - operation: `SHAULA_OPERATION_ERASE_ANNOTATIONS`
-- input/rendering: `src/preview/preview_canvas.c`
+- input, tool effects, rendering: `src/preview/preview_canvas.c`,
+  `preview_canvas_tools.c`, `preview_canvas_render.c`
 - pending/commit state: `src/preview/preview_state.c`
-- geometry hit testing: `src/preview/preview_annotations.c`
+- geometry hit testing: `src/preview/preview_annotations_hit.c`
 - toolbar/shortcut entry points: `preview_toolbar.c`, `preview_commands.c`
 
 Only primary-button click/drag erases. Right click has no Eraser-specific behavior.

@@ -1,3 +1,6 @@
+/* lstat() and st_mtim are POSIX, not ISO C11. */
+#define _POSIX_C_SOURCE 200809L
+
 #include "config.h"
 
 #include <errno.h>
@@ -22,6 +25,13 @@ typedef enum {
 } ConfigSection;
 
 typedef guint64 ConfigFieldMask;
+
+#define SHAULA_CONFIG_MAX_BACKUPS 5u
+
+typedef struct {
+  char *path;
+  gint64 modified_ns;
+} ConfigBackup;
 
 typedef struct {
   const char *name;
@@ -288,8 +298,6 @@ static gboolean parse_field(ShaulaConfig *config, ConfigSection section,
       "auto", "tiling", "floating", "maximized", "maximized-to-edges",
       "fullscreen", NULL};
   static const char *const column_modes[] = {"normal", "tabbed", NULL};
-  static const char *const relative_modes[] = {
-      "top-left", "top-right", "bottom-left", "bottom-right", "center", NULL};
 
   const ConfigFieldSpec *field = field_spec(section, key);
   if (field == NULL)
@@ -366,7 +374,7 @@ static gboolean parse_field(ShaulaConfig *config, ConfigSection section,
   if (field->bit == FIELD_FLOATING_RELATIVE) {
     char parsed[sizeof(config->floating_relative_to)];
     if (!parse_quoted(value, parsed, sizeof(parsed)) ||
-        !text_is_one_of(parsed, relative_modes))
+        !shaula_config_floating_relative_to_valid(parsed))
       return FALSE;
     g_strlcpy(config->floating_relative_to, parsed,
               sizeof(config->floating_relative_to));
@@ -375,8 +383,16 @@ static gboolean parse_field(ShaulaConfig *config, ConfigSection section,
   return FALSE;
 }
 
+gboolean shaula_config_floating_relative_to_valid(const char *value) {
+  static const char *const choices[] = {
+      "top-left", "top-right", "bottom-left", "bottom-right", "center", NULL};
+  return value != NULL && text_is_one_of(value, choices);
+}
+
 gboolean shaula_config_validate(const ShaulaConfig *config) {
   g_return_val_if_fail(config != NULL, FALSE);
+  if (!shaula_config_floating_relative_to_valid(config->floating_relative_to))
+    return FALSE;
   if (!shaula_save_folder_validate(config->save_folder) ||
       !shaula_save_template_validate(config->filename_template))
     return FALSE;
@@ -661,6 +677,57 @@ static char *backup_path_new(const char *path) {
   return NULL;
 }
 
+static void config_backup_free(gpointer data) {
+  ConfigBackup *backup = data;
+  g_free(backup->path);
+  g_free(backup);
+}
+
+static gint compare_backup_newest(gconstpointer left, gconstpointer right) {
+  const ConfigBackup *a = *(ConfigBackup *const *)left;
+  const ConfigBackup *b = *(ConfigBackup *const *)right;
+  if (a->modified_ns != b->modified_ns)
+    return a->modified_ns > b->modified_ns ? -1 : 1;
+  return strcmp(b->path, a->path);
+}
+
+/*
+ * Keeps the newest SHAULA_CONFIG_MAX_BACKUPS backups of path. Only regular
+ * files with Shaula's own backup prefix are candidates, so symlinks are never
+ * counted or removed. Failures are ignored: pruning must not block a save.
+ */
+static void prune_backups(const char *path) {
+  g_autofree char *directory = g_path_get_dirname(path);
+  g_autofree char *name = g_path_get_basename(path);
+  g_autofree char *prefix = g_strconcat(name, ".shaula-backup-", NULL);
+  g_autoptr(GDir) dir = g_dir_open(directory, 0, NULL);
+  if (dir == NULL)
+    return;
+
+  g_autoptr(GPtrArray) backups =
+      g_ptr_array_new_with_free_func(config_backup_free);
+  const char *entry = NULL;
+  while ((entry = g_dir_read_name(dir)) != NULL) {
+    if (!g_str_has_prefix(entry, prefix))
+      continue;
+    g_autofree char *candidate = g_build_filename(directory, entry, NULL);
+    GStatBuf file_stat = {0};
+    if (g_lstat(candidate, &file_stat) != 0 || !S_ISREG(file_stat.st_mode))
+      continue;
+    ConfigBackup *backup = g_new0(ConfigBackup, 1);
+    backup->path = g_steal_pointer(&candidate);
+    backup->modified_ns =
+        (gint64)file_stat.st_mtim.tv_sec * G_GINT64_CONSTANT(1000000000) +
+        (gint64)file_stat.st_mtim.tv_nsec;
+    g_ptr_array_add(backups, backup);
+  }
+  g_ptr_array_sort(backups, compare_backup_newest);
+  for (guint i = SHAULA_CONFIG_MAX_BACKUPS; i < backups->len; i++) {
+    const ConfigBackup *backup = g_ptr_array_index(backups, i);
+    (void)g_unlink(backup->path);
+  }
+}
+
 ShaulaConfigStatus shaula_config_save(const char *path,
                                       const ShaulaConfig *config) {
   if (path == NULL || config == NULL || !shaula_config_validate(config))
@@ -686,6 +753,7 @@ ShaulaConfigStatus shaula_config_save(const char *path,
     if (backup == NULL ||
         !g_file_set_contents(backup, old, (gssize)old_length, NULL))
       return SHAULA_CONFIG_STATUS_UNREADABLE;
+    prune_backups(path);
   }
 
   g_autofree char *temporary =

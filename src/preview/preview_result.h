@@ -70,14 +70,14 @@ void shaula_preview_result_clear(ShaulaPreviewResult *result);
  * Parses the complete length-bearing helper stdout payload. Output must first
  * be initialized with shaula_preview_result_init() or zero initialization;
  * reparsing then releases any previous owned path. Input is borrowed for the
- * synchronous call and may contain embedded NUL bytes. Only ASCII space,
- * tab, carriage return, and newline are trimmed around the document.
+ * synchronous call. Only ASCII space, tab, carriage return, and newline are
+ * trimmed around the document; an empty remainder is MISSING.
  *
  * A JSON object is required. Known fields are optional and wrong-typed values
- * retain defaults; unknown fields and action tokens are tolerated. Duplicate
- * keys anywhere, malformed JSON, invalid UTF-8, trailing data, and non-object
- * roots are rejected. Escaped strings are decoded, including embedded NUL in
- * saved_path. On every non-OK result, output remains initialized and empty.
+ * retain defaults; unknown fields and action tokens are tolerated. Syntax
+ * errors reported by JSON-GLib, invalid UTF-8, raw NUL bytes, and non-object
+ * roots are INVALID_JSON. On every non-OK result, output remains initialized
+ * and empty.
  *
  * A nonempty saved_path is an independent GLib allocation with an authoritative
  * length and a trailing NUL byte. Release it only through

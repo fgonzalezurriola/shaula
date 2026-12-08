@@ -1,14 +1,20 @@
 #include "commands.h"
 
 #include "clipboard/clipboard.h"
+#include "runtime/capture_state.h"
+#include "runtime/save_destination.h"
 #include "support.h"
 
 #include <glib.h>
 #include <string.h>
-#include <time.h>
 
-static int clipboard_publish_error(const char *command, const char *message,
-                                   ShaulaClipboardStatus status) {
+/*
+ * A clipboard tool that is disabled or cannot start is always
+ * ERR_CLIPBOARD_UNAVAILABLE; other failures use the caller's operation code.
+ */
+static int clipboard_status_error(const char *command, const char *failure_code,
+                                  const char *message,
+                                  ShaulaClipboardStatus status) {
   g_autofree char *details = g_strdup_printf(
       "{\"provider_status\":\"%s\"}",
       shaula_clipboard_status_token(status));
@@ -17,15 +23,20 @@ static int clipboard_publish_error(const char *command, const char *message,
     return shaula_command_write_error(
         command, "ERR_CLIPBOARD_UNAVAILABLE",
         "clipboard backend is unavailable", details);
-  return shaula_command_write_error(command, "ERR_CLIPBOARD_COPY_FAILED",
-                                    message, details);
+  return shaula_command_write_error(command, failure_code, message, details);
+}
+
+/*
+ * Imports without --output are temporary captures, so they share the runtime
+ * capture directory and its stale-file cleanup.
+ */
+static char *import_default_path(void) {
+  g_autofree char *directory = shaula_capture_state_capture_directory();
+  return shaula_save_unique_path_new(directory, "imported-{datetime}", NULL,
+                                     NULL);
 }
 
 int shaula_clipboard_command_run(int argc, char **argv) {
-  static const char *clipboard_dir = "/tmp/shaula/clipboard";
-  static const char *clipboard_state =
-      "/tmp/shaula/clipboard/current-image.path";
-
   if (argc < 4)
     return shaula_command_write_error(
         "clipboard", "ERR_CLI_USAGE",
@@ -67,18 +78,9 @@ int shaula_clipboard_command_run(int argc, char **argv) {
                                         "--input is required", "{}");
     ShaulaClipboardStatus status = shaula_clipboard_publish_png_file(input);
     if (status != SHAULA_CLIPBOARD_STATUS_OK)
-      return clipboard_publish_error("clipboard copy-image",
-                                     "clipboard image copy failed", status);
-
-    if (g_mkdir_with_parents(clipboard_dir, 0755) != 0)
-      return shaula_command_write_error(
-          "clipboard copy-image", "ERR_CLIPBOARD_COPY_FAILED",
-          "clipboard image copy failed", "{\"state\":\"unwritable\"}");
-    g_autofree char *state_contents = g_strconcat(input, "\n", NULL);
-    if (!g_file_set_contents(clipboard_state, state_contents, -1, NULL))
-      return shaula_command_write_error(
-          "clipboard copy-image", "ERR_CLIPBOARD_COPY_FAILED",
-          "clipboard image copy failed", "{\"state\":\"unwritable\"}");
+      return clipboard_status_error("clipboard copy-image",
+                                    "ERR_CLIPBOARD_COPY_FAILED",
+                                    "clipboard image copy failed", status);
 
     g_autofree char *input_json = shaula_command_json_string(input);
     g_autofree char *result = g_strdup_printf(
@@ -107,40 +109,26 @@ int shaula_clipboard_command_run(int argc, char **argv) {
     ShaulaClipboardStatus status =
         shaula_clipboard_publish_text(text, length);
     if (status != SHAULA_CLIPBOARD_STATUS_OK)
-      return clipboard_publish_error("clipboard copy-text",
-                                     "clipboard text copy failed", status);
+      return clipboard_status_error("clipboard copy-text",
+                                    "ERR_CLIPBOARD_COPY_FAILED",
+                                    "clipboard text copy failed", status);
     g_autofree char *result = g_strdup_printf(
         "{\"copied\":true,\"bytes\":%zu,\"provider\":\"shaula\"}",
         (size_t)length);
     return shaula_command_write_success("clipboard copy-text", result, "[]");
   }
 
-  g_autofree char *state_contents = NULL;
-  if (!g_file_get_contents(clipboard_state, &state_contents, NULL, NULL))
-    return shaula_command_write_error(
-        "clipboard import-image", "ERR_CLIPBOARD_IMPORT_INVALID",
-        "clipboard image import failed", "{}");
-  g_strstrip(state_contents);
-  if (state_contents[0] == '\0')
-    return shaula_command_write_error(
-        "clipboard import-image", "ERR_CLIPBOARD_IMPORT_INVALID",
-        "clipboard image import failed", "{}");
-
-  g_autofree char *source = g_strdup(state_contents);
   g_autofree char *resolved =
-      output != NULL
-          ? g_strdup(output)
-          : g_strdup_printf("/tmp/shaula/imported-%" G_GINT64_FORMAT ".png",
-                            (gint64)time(NULL));
-  g_autofree char *bytes = NULL;
-  gsize length = 0;
-  g_autofree char *parent = g_path_get_dirname(resolved);
-  if (!g_file_get_contents(source, &bytes, &length, NULL) ||
-      g_mkdir_with_parents(parent, 0755) != 0 ||
-      !g_file_set_contents(resolved, bytes, (gssize)length, NULL))
+      output != NULL ? g_strdup(output) : import_default_path();
+  if (resolved == NULL)
     return shaula_command_write_error(
         "clipboard import-image", "ERR_CLIPBOARD_IMPORT_INVALID",
-        "clipboard image import failed", "{}");
+        "clipboard image import failed", "{\"output\":\"unavailable\"}");
+  ShaulaClipboardStatus status = shaula_clipboard_read_png_to_file(resolved);
+  if (status != SHAULA_CLIPBOARD_STATUS_OK)
+    return clipboard_status_error("clipboard import-image",
+                                  "ERR_CLIPBOARD_IMPORT_INVALID",
+                                  "clipboard image import failed", status);
 
   g_autofree char *path_json = shaula_command_json_string(resolved);
   g_autofree char *result = g_strdup_printf("{\"path\":%s}", path_json);

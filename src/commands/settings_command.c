@@ -6,6 +6,10 @@
 
 #include <glib.h>
 
+/* Advertised captures must not open Preview or touch the user's clipboard,
+ * screenshots folder, or notifications. `capture_area` still opens a picker. */
+#define AGENT_CAPTURE_FLAGS "--no-preview --no-copy --no-save --no-notify"
+
 int shaula_settings_command_run(int argc, char **argv) {
   if (argc == 3 && g_str_equal(argv[2], "--json")) {
     return shaula_command_write_success(
@@ -18,14 +22,22 @@ int shaula_settings_command_run(int argc, char **argv) {
         "--json\",\"shaula shortcuts status --json\",\"shaula capabilities "
         "list --json\",\"shaula explore "
         "--json --brief\",\"shaula capture fullscreen --json "
-        "--no-preview\"],\"commands\":{\"discover\":\"shaula settings "
-        "--json\",\"health\":\"shaula doctor --json\",\"capabilities\":"
+        AGENT_CAPTURE_FLAGS
+        "\"],\"commands\":{\"help\":\"shaula --help\",\"skills\":\"shaula "
+        "--skills\",\"discover\":\"shaula settings --json\","
+        "\"health\":\"shaula doctor --json\",\"capabilities\":"
         "\"shaula capabilities list --json\",\"shortcut_status\":\"shaula "
         "shortcuts status --json\",\"desktop_inventory\":\"shaula "
         "explore --json [--brief]\",\"capture_current_output\":\"shaula "
-        "capture fullscreen --json --no-preview\",\"capture_all_outputs\":"
-        "\"shaula capture all-screens --json --no-preview\","
-        "\"capture_area\":\"shaula capture area --json --no-preview\","
+        "capture fullscreen --json " AGENT_CAPTURE_FLAGS
+        "\",\"capture_output\":\"shaula capture fullscreen --output-name "
+        "<OUTPUT> --json " AGENT_CAPTURE_FLAGS
+        "\",\"capture_region\":\"shaula capture area --geometry "
+        "\\\"X,Y WxH\\\" --json " AGENT_CAPTURE_FLAGS
+        "\",\"capture_all_outputs\":\"shaula capture all-screens --json "
+        AGENT_CAPTURE_FLAGS
+        "\",\"capture_area\":\"shaula capture area --json "
+        AGENT_CAPTURE_FLAGS "\","
         "\"open_settings_ui\":\"shaula settings\"},\"json_contract\":{"
         "\"success_path\":\".result\",\"error_code_path\":\".error.code\","
         "\"warnings_path\":\".warnings\",\"capture_path\":\".result.path "

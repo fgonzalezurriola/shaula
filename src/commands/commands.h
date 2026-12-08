@@ -16,5 +16,8 @@ int shaula_explore_command_run(int argc, char **argv);
 int shaula_doctor_command_run(int argc, char **argv);
 int shaula_setup_command_run(int argc, char **argv);
 int shaula_notify_command_run(int argc, char **argv);
+int shaula_help_command_run(int argc, char **argv);
+int shaula_version_command_run(int argc, char **argv);
+int shaula_skills_command_run(int argc, char **argv);
 
 #endif

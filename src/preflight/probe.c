@@ -141,8 +141,11 @@ static ShaulaJsonSpan env_span_as_json(ShaulaEnvSpan span) {
 
 static ShaulaPreflightStatus build_error(
     int64_t unix_seconds, const char *code, size_t code_length,
-    const char *message, size_t message_length, uint8_t retryable,
-    ShaulaEnvSpan compositor, ShaulaPreflightOutput *output) {
+    const char *message, size_t message_length, ShaulaEnvSpan compositor,
+    ShaulaPreflightOutput *output) {
+  /* Taxonomy is the only source of retryability for preflight ERR_* codes. */
+  const ShaulaErrorSpec *spec =
+      shaula_error_taxonomy_spec_for((ShaulaErrorSpan){code, code_length});
   ShaulaJsonOwnedBytes escaped_compositor = {0};
   ShaulaJsonOwnedBytes details = {0};
   PreflightBuilder builder = {0};
@@ -169,13 +172,13 @@ static ShaulaPreflightStatus build_error(
     json_status = shaula_json_basic_error_build(
         unix_seconds, LITERAL_SPAN("preflight"),
         (ShaulaJsonSpan){(const uint8_t *)code, code_length},
-        (ShaulaJsonSpan){(const uint8_t *)message, message_length}, retryable,
+        (ShaulaJsonSpan){(const uint8_t *)message, message_length},
+        spec->retryable,
         (ShaulaJsonSpan){details.data, details.length}, &output->json);
     status = map_json_status(json_status);
   }
   if (status == SHAULA_PREFLIGHT_STATUS_OK) {
-    output->exit_code = shaula_error_exit_code_for(
-        (ShaulaErrorSpan){code, code_length});
+    output->exit_code = spec->exit_code;
   }
 
   builder_clear(&builder);
@@ -187,6 +190,7 @@ static ShaulaPreflightStatus build_error(
 static ShaulaPreflightStatus build_success(
     int64_t unix_seconds, ShaulaJsonSpan portal_fallback_warning,
     const ShaulaRuntimeDecision *runtime, ShaulaPreflightOutput *output) {
+  ShaulaJsonOwnedBytes escaped_compositor = {0};
   ShaulaJsonOwnedBytes timestamp = {0};
   ShaulaJsonOwnedBytes warnings = {0};
   PreflightBuilder builder = {0};
@@ -204,9 +208,14 @@ static ShaulaPreflightStatus build_success(
     return SHAULA_PREFLIGHT_STATUS_INTERNAL_ERROR;
   }
 
-  json_status =
-      shaula_json_timestamp_from_unix_seconds(unix_seconds, &timestamp);
+  /* The label can come from the environment, so it must not break the JSON. */
+  json_status = shaula_json_string_escape(compositor, &escaped_compositor);
   status = map_json_status(json_status);
+  if (status == SHAULA_PREFLIGHT_STATUS_OK) {
+    json_status =
+        shaula_json_timestamp_from_unix_seconds(unix_seconds, &timestamp);
+    status = map_json_status(json_status);
+  }
   if (status == SHAULA_PREFLIGHT_STATUS_OK) {
     json_status = shaula_json_warnings_serialize(
         uses_portal == 1 ? &portal_fallback_warning : NULL,
@@ -231,11 +240,13 @@ static ShaulaPreflightStatus build_success(
   APPEND_SPAN(contract_version);
   APPEND_LITERAL("\",\"command\":\"preflight\",\"timestamp\":\"");
   APPEND_SPAN(((ShaulaJsonSpan){timestamp.data, timestamp.length}));
-  APPEND_LITERAL("\",\"compositor\":\"");
-  APPEND_SPAN(compositor);
-  APPEND_LITERAL("\",\"ready\":true,\"result\":{\"compositor\":\"");
-  APPEND_SPAN(compositor);
-  APPEND_LITERAL("\",\"wayland\":true,\"backend\":\"");
+  APPEND_LITERAL("\",\"compositor\":");
+  APPEND_SPAN(((ShaulaJsonSpan){escaped_compositor.data,
+                                escaped_compositor.length}));
+  APPEND_LITERAL(",\"ready\":true,\"result\":{\"compositor\":");
+  APPEND_SPAN(((ShaulaJsonSpan){escaped_compositor.data,
+                                escaped_compositor.length}));
+  APPEND_LITERAL(",\"wayland\":true,\"backend\":\"");
   APPEND_SPAN(backend);
   APPEND_LITERAL("\",\"portal_available\":");
   APPEND_LITERAL(runtime->portal_available != 0 ? "true" : "false");
@@ -254,6 +265,7 @@ static ShaulaPreflightStatus build_success(
   }
 
   builder_clear(&builder);
+  shaula_json_owned_bytes_clear(&escaped_compositor);
   shaula_json_owned_bytes_clear(&timestamp);
   shaula_json_owned_bytes_clear(&warnings);
   return status;
@@ -300,21 +312,21 @@ ShaulaPreflightStatus shaula_preflight_build(
         unix_seconds, "ERR_UNSUPPORTED_COMPOSITOR",
         sizeof("ERR_UNSUPPORTED_COMPOSITOR") - 1U,
         "unsupported compositor for shaula v1",
-        sizeof("unsupported compositor for shaula v1") - 1U, 0U,
+        sizeof("unsupported compositor for shaula v1") - 1U,
         runtime.compositor.label, output);
   } else if (environment->compositor.wayland_display == NULL) {
     status = build_error(
         unix_seconds, "ERR_PREFLIGHT_ENV_NOT_READY",
         sizeof("ERR_PREFLIGHT_ENV_NOT_READY") - 1U,
         "wayland environment is not ready",
-        sizeof("wayland environment is not ready") - 1U, 1U,
+        sizeof("wayland environment is not ready") - 1U,
         runtime.compositor.label, output);
   } else if (runtime.capture_route_available == 0) {
     status = build_error(
         unix_seconds, "ERR_CAPTURE_BACKEND_UNAVAILABLE",
         sizeof("ERR_CAPTURE_BACKEND_UNAVAILABLE") - 1U,
         "no usable Wayland capture route is available",
-        sizeof("no usable Wayland capture route is available") - 1U, 0U,
+        sizeof("no usable Wayland capture route is available") - 1U,
         runtime.compositor.label, output);
   } else {
     status = build_success(unix_seconds, portal_fallback_warning, &runtime,

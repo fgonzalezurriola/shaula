@@ -20,6 +20,11 @@ shaula_warning_args = cc.get_supported_arguments(
   '-Wshadow',
 )
 add_project_arguments(shaula_warning_args, language: 'c')
+# `shaula --version` must match the release version gated by CI.
+add_project_arguments(
+  '-DSHAULA_VERSION="@0@"'.format(meson.project_version()),
+  language: 'c',
+)
 
 # Existing GTK helpers retain their historical warning surface while strict
 # warnings remain enabled for the smaller runtime modules.

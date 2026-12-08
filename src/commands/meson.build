@@ -18,6 +18,7 @@ shaula_commands_c = static_library(
     'doctor_command.c',
     'setup_command.c',
     'notify_command.c',
+    'meta_command.c',
   ],
   dependencies: [
     glib_dep,

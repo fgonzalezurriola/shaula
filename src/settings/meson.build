@@ -2,14 +2,14 @@ shaula_settings_config_c = static_library(
   'shaula-settings-config-c',
   'settings_config.c',
   include_directories: shaula_settings_include,
-  dependencies: [glib_dep, shaula_config_dep, shaula_cli_json_dep],
+  dependencies: [glib_dep, json_glib_dep, shaula_config_dep, shaula_cli_json_dep],
   install: false,
 )
 
 shaula_settings_config_dep = declare_dependency(
   link_with: shaula_settings_config_c,
   include_directories: shaula_settings_include,
-  dependencies: [glib_dep, shaula_config_dep, shaula_cli_json_dep],
+  dependencies: [glib_dep, json_glib_dep, shaula_config_dep, shaula_cli_json_dep],
 )
 
 shaula_settings_process_c = static_library(
@@ -56,7 +56,8 @@ shaula_settings_niri_dep = declare_dependency(
 
 executable(
   'shaula-settings',
-  'native_gtk_settings.c',
+  ['native_gtk_settings.c', 'settings_ui_sections.c',
+   'settings_ui_shortcuts.c'],
   dependencies: [gtk_dep, shaula_runtime_dep, shaula_settings_config_dep,
                  shaula_settings_process_dep, shaula_settings_niri_dep,
                  shaula_settings_shortcuts_dep, shaula_shortcuts_dep],

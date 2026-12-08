@@ -4,6 +4,7 @@
 #include "runtime/save_destination.h"
 
 #include <errno.h>
+#include <json-glib/json-glib.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,130 +30,75 @@ G_STATIC_ASSERT(sizeof(WindowMode) == sizeof(gint));
 G_STATIC_ASSERT(sizeof(SizePreset) == sizeof(gint));
 G_STATIC_ASSERT(sizeof(PositionPreset) == sizeof(gint));
 
-#if GLIB_SIZEOF_VOID_P == 8
-G_STATIC_ASSERT(sizeof(ShaulaSettingsConfig) == 144);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, region_mode) == 0);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, window_mode) == 4);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, focused) == 8);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, close_preview_on_save) ==
-                12);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, width) == 16);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, height) == 20);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, column_display) == 24);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, floating_x_set) == 32);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, floating_y_set) == 36);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, floating_x) == 40);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, floating_y) == 44);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, floating_relative_to) ==
-                48);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, position_preset) == 56);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, quick_skip_preview) ==
-                60);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, quick_copy) == 64);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, quick_save) == 68);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, area_skip_preview) == 72);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, area_copy) == 76);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, area_save) == 80);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig,
-                                fullscreen_skip_preview) == 84);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, fullscreen_copy) == 88);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, fullscreen_save) == 92);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig,
-                                all_screens_skip_preview) == 96);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, all_screens_copy) == 100);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, all_screens_save) == 104);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, save_folder) == 112);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, filename_template) ==
-                120);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, notifications_success) ==
-                128);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig, notifications_errors) ==
-                132);
-G_STATIC_ASSERT(G_STRUCT_OFFSET(ShaulaSettingsConfig,
-                                notifications_thumbnails) == 136);
-#endif
-
-static char *json_string_after(const char *json, const char *needle) {
-  const char *start = strstr(json, needle);
-  if (start == NULL)
-    return NULL;
-
-  const char *value_start = start + strlen(needle);
-  const char *end = strchr(value_start, '"');
-  if (end == NULL)
-    return NULL;
-  return g_strndup(value_start, (gsize)(end - value_start));
+/* Every lookup accepts a NULL object so malformed input reads as empty. */
+static JsonNode *json_member(JsonObject *object, const char *name) {
+  return object != NULL ? json_object_get_member(object, name) : NULL;
 }
 
-static gboolean json_bool_after(const char *json, const char *needle,
-                                gboolean fallback) {
-  const char *start = strstr(json, needle);
-  if (start == NULL)
-    return fallback;
-
-  const char *tail = start + strlen(needle);
-  if (g_str_has_prefix(tail, "true"))
-    return TRUE;
-  if (g_str_has_prefix(tail, "false"))
-    return FALSE;
-  return fallback;
+static JsonObject *json_object_member(JsonObject *object, const char *name) {
+  JsonNode *node = json_member(object, name);
+  return node != NULL && JSON_NODE_HOLDS_OBJECT(node)
+             ? json_node_get_object(node)
+             : NULL;
 }
 
-static gboolean parse_leading_int(const char *value, int *out) {
-  const char *cursor = value;
-  gboolean negative = FALSE;
-  if (*cursor == '-' || *cursor == '+') {
-    negative = *cursor == '-';
-    cursor++;
-  }
+/* Falls back to the parent so partial payloads may omit wrapper objects. */
+static JsonObject *json_section(JsonObject *parent, const char *name) {
+  JsonObject *section = json_object_member(parent, name);
+  return section != NULL ? section : parent;
+}
 
-  if (!g_ascii_isdigit(*cursor))
+static const char *json_string_member(JsonObject *object, const char *name) {
+  JsonNode *node = json_member(object, name);
+  return node != NULL && json_node_get_value_type(node) == G_TYPE_STRING
+             ? json_node_get_string(node)
+             : NULL;
+}
+
+/* The readers below leave the target untouched unless the value is valid. */
+static void read_bool(JsonObject *object, const char *name, gboolean *out) {
+  JsonNode *node = json_member(object, name);
+  if (node != NULL && json_node_get_value_type(node) == G_TYPE_BOOLEAN)
+    *out = json_node_get_boolean(node);
+}
+
+static gboolean read_int(JsonObject *object, const char *name, int *out) {
+  JsonNode *node = json_member(object, name);
+  if (node == NULL || json_node_get_value_type(node) != G_TYPE_INT64)
     return FALSE;
-
-  const guint64 limit = negative ? ((guint64)G_MAXINT + 1U) : (guint64)G_MAXINT;
-  guint64 parsed = 0;
-  while (g_ascii_isdigit(*cursor)) {
-    const guint64 digit = (guint64)(*cursor - '0');
-    if (parsed > (limit - digit) / 10U)
-      return FALSE;
-    parsed = parsed * 10U + digit;
-    cursor++;
-  }
-
-  if (negative) {
-    if (parsed == (guint64)G_MAXINT + 1U)
-      *out = G_MININT;
-    else
-      *out = -(int)parsed;
-  } else {
-    *out = (int)parsed;
-  }
+  const gint64 value = json_node_get_int(node);
+  if (value < G_MININT || value > G_MAXINT)
+    return FALSE;
+  *out = (int)value;
   return TRUE;
 }
 
-static int json_int_after(const char *json, const char *needle, int fallback) {
-  const char *start = strstr(json, needle);
-  if (start == NULL)
-    return fallback;
-
-  const char *tail = start + strlen(needle);
-  if (g_str_has_prefix(tail, "null"))
-    return fallback;
-
-  int parsed = 0;
-  return parse_leading_int(tail, &parsed) ? parsed : fallback;
+static void read_string(JsonObject *object, const char *name, char **slot) {
+  const char *value = json_string_member(object, name);
+  if (value == NULL)
+    return;
+  g_free(*slot);
+  *slot = g_strdup(value);
 }
 
-static gboolean json_nullable_int_after(const char *json, const char *needle,
-                                        int *out) {
-  const char *start = strstr(json, needle);
-  if (start == NULL)
-    return FALSE;
+static void read_after_mode(JsonObject *after, const char *name,
+                            gboolean *skip_preview,
+                            gboolean *copy_to_clipboard,
+                            gboolean *save_to_folder) {
+  JsonObject *mode = json_object_member(after, name);
+  read_bool(mode, "skip_preview", skip_preview);
+  read_bool(mode, "copy_to_clipboard", copy_to_clipboard);
+  read_bool(mode, "save_to_folder", save_to_folder);
+}
 
-  const char *tail = start + strlen(needle);
-  if (g_str_has_prefix(tail, "null"))
-    return FALSE;
-  return parse_leading_int(tail, out);
+/* Returns the root object borrowed from parser, or NULL when there is none. */
+static JsonObject *load_root_object(JsonParser *parser, const char *json) {
+  if (!json_parser_load_from_data(parser, json, -1, NULL))
+    return NULL;
+  JsonNode *root = json_parser_get_root(parser);
+  return root != NULL && JSON_NODE_HOLDS_OBJECT(root)
+             ? json_node_get_object(root)
+             : NULL;
 }
 
 static WindowMode parse_window_mode(const char *value) {
@@ -188,27 +134,6 @@ static void replace_string(char **slot, const char *value) {
   char *replacement = g_strdup(value);
   g_free(*slot);
   *slot = replacement;
-}
-
-static void parse_after_mode(const char *json, const char *object_needle,
-                             gboolean *skip_preview,
-                             gboolean *copy_to_clipboard,
-                             gboolean *save_to_folder) {
-  const char *start = strstr(json, object_needle);
-  if (start == NULL)
-    return;
-
-  const char *body_start = start + strlen(object_needle);
-  const char *body_end = strchr(body_start, '}');
-  if (body_end == NULL)
-    return;
-
-  g_autofree char *body = g_strndup(body_start, (gsize)(body_end - body_start));
-  *skip_preview = json_bool_after(body, "\"skip_preview\":", *skip_preview);
-  *copy_to_clipboard =
-      json_bool_after(body, "\"copy_to_clipboard\":", *copy_to_clipboard);
-  *save_to_folder =
-      json_bool_after(body, "\"save_to_folder\":", *save_to_folder);
 }
 
 void shaula_settings_config_init_defaults(ShaulaSettingsConfig *config) {
@@ -367,7 +292,11 @@ char *shaula_settings_resolve_config_path(void) {
 }
 
 char *shaula_settings_config_path_from_show_json(const char *json) {
-  return json != NULL ? json_string_after(json, "\"path\":\"") : NULL;
+  if (json == NULL)
+    return NULL;
+  g_autoptr(JsonParser) parser = json_parser_new();
+  JsonObject *root = load_root_object(parser, json);
+  return g_strdup(json_string_member(json_section(root, "result"), "path"));
 }
 
 gboolean shaula_settings_config_from_show_json(const char *json,
@@ -375,72 +304,48 @@ gboolean shaula_settings_config_from_show_json(const char *json,
   if (json == NULL)
     return FALSE;
 
-  g_autofree char *region =
-      json_string_after(json, "\"region_capture_mode\":\"");
+  g_autoptr(JsonParser) parser = json_parser_new();
+  JsonObject *root = load_root_object(parser, json);
+  JsonObject *document = json_section(json_section(root, "result"), "config");
+  JsonObject *capture = json_section(document, "capture");
+  JsonObject *after = json_section(capture, "after");
+  JsonObject *notifications = json_section(document, "notifications");
+  JsonObject *window = json_section(json_section(document, "preview"), "window");
+  JsonObject *position = json_section(window, "floating_position");
+
+  const char *region = json_string_member(capture, "region_capture_mode");
   if (region != NULL)
     config->region_mode =
         strcmp(region, "frozen") == 0 ? REGION_FROZEN : REGION_LIVE;
 
-  g_autofree char *mode = json_string_after(json, "\"mode\":\"");
+  const char *mode = json_string_member(window, "mode");
   if (mode != NULL)
     config->window_mode = parse_window_mode(mode);
+  read_bool(window, "focused", &config->focused);
+  read_bool(window, "close_preview_on_save", &config->close_preview_on_save);
+  (void)read_int(window, "width", &config->width);
+  (void)read_int(window, "height", &config->height);
+  read_string(window, "default_column_display", &config->column_display);
 
-  config->focused = json_bool_after(json, "\"focused\":", config->focused);
-  config->close_preview_on_save = json_bool_after(
-      json, "\"close_preview_on_save\":", config->close_preview_on_save);
-  config->width = json_int_after(json, "\"width\":", config->width);
-  config->height = json_int_after(json, "\"height\":", config->height);
-
-  char *column_display =
-      json_string_after(json, "\"default_column_display\":\"");
-  if (column_display != NULL) {
-    g_free(config->column_display);
-    config->column_display = column_display;
-  }
-
-  int parsed_x = 0;
-  int parsed_y = 0;
-  config->floating_x_set = json_nullable_int_after(json, "\"x\":", &parsed_x);
-  config->floating_y_set = json_nullable_int_after(json, "\"y\":", &parsed_y);
-  if (config->floating_x_set == TRUE)
-    config->floating_x = parsed_x;
-  if (config->floating_y_set == TRUE)
-    config->floating_y = parsed_y;
-
-  char *relative_to = json_string_after(json, "\"relative_to\":\"");
-  if (relative_to != NULL) {
-    g_free(config->floating_relative_to);
-    config->floating_relative_to = relative_to;
-  }
+  config->floating_x_set = read_int(position, "x", &config->floating_x);
+  config->floating_y_set = read_int(position, "y", &config->floating_y);
+  read_string(position, "relative_to", &config->floating_relative_to);
   config->position_preset = classify_position(config);
 
-  parse_after_mode(json, "\"quick\":{", &config->quick_skip_preview,
-                   &config->quick_copy, &config->quick_save);
-  parse_after_mode(json, "\"area\":{", &config->area_skip_preview,
-                   &config->area_copy, &config->area_save);
-  parse_after_mode(json, "\"fullscreen\":{", &config->fullscreen_skip_preview,
-                   &config->fullscreen_copy, &config->fullscreen_save);
-  parse_after_mode(json, "\"all_screens\":{", &config->all_screens_skip_preview,
-                   &config->all_screens_copy, &config->all_screens_save);
+  read_after_mode(after, "quick", &config->quick_skip_preview,
+                  &config->quick_copy, &config->quick_save);
+  read_after_mode(after, "area", &config->area_skip_preview,
+                  &config->area_copy, &config->area_save);
+  read_after_mode(after, "fullscreen", &config->fullscreen_skip_preview,
+                  &config->fullscreen_copy, &config->fullscreen_save);
+  read_after_mode(after, "all_screens", &config->all_screens_skip_preview,
+                  &config->all_screens_copy, &config->all_screens_save);
+  read_string(after, "save_folder", &config->save_folder);
+  read_string(after, "filename_template", &config->filename_template);
 
-  char *save_folder = json_string_after(json, "\"save_folder\":\"");
-  if (save_folder != NULL) {
-    g_free(config->save_folder);
-    config->save_folder = save_folder;
-  }
-  char *filename_template =
-      json_string_after(json, "\"filename_template\":\"");
-  if (filename_template != NULL) {
-    g_free(config->filename_template);
-    config->filename_template = filename_template;
-  }
-
-  config->notifications_success =
-      json_bool_after(json, "\"success\":", config->notifications_success);
-  config->notifications_errors =
-      json_bool_after(json, "\"errors\":", config->notifications_errors);
-  config->notifications_thumbnails = json_bool_after(
-      json, "\"thumbnails\":", config->notifications_thumbnails);
+  read_bool(notifications, "success", &config->notifications_success);
+  read_bool(notifications, "errors", &config->notifications_errors);
+  read_bool(notifications, "thumbnails", &config->notifications_thumbnails);
   return TRUE;
 }
 
@@ -608,6 +513,8 @@ gboolean shaula_settings_config_apply_cli_flag(ShaulaConfig *config,
     return TRUE;
   }
   if (g_str_equal(flag, "--floating-relative-to")) {
+    if (!shaula_config_floating_relative_to_valid(value))
+      return FALSE;
     g_strlcpy(config->floating_relative_to, value,
               sizeof(config->floating_relative_to));
     return TRUE;

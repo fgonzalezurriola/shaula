@@ -62,6 +62,9 @@ char *shaula_config_serialize(const ShaulaConfig *config);
 ShaulaConfigStatus shaula_config_save(const char *path,
                                       const ShaulaConfig *config);
 
+/* Rejects any value that cannot be safely written to TOML and Niri KDL. */
+gboolean shaula_config_floating_relative_to_valid(const char *value);
+
 gboolean shaula_config_validate(const ShaulaConfig *config);
 
 G_END_DECLS

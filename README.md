@@ -121,6 +121,24 @@ shaula shortcuts status --json
 shaula explore --json --brief
 ```
 
+`shaula --help` lists every command and capture flag, and `shaula --version`
+prints the installed version.
+
+Scripts and AI agents can capture without opening windows, replacing the
+clipboard, saving to the screenshots folder, or showing a notification:
+
+```bash
+shaula capture fullscreen --json --no-preview --no-copy --no-save --no-notify --output /tmp/screen.png
+```
+
+Add `--output-name <OUTPUT>` to capture one monitor, or use
+`capture area --geometry "X,Y WxH"` to capture a region without the overlay.
+Both need the native Niri/wlroots route. Install the agent skill with:
+
+```bash
+mkdir -p ~/.agents/skills/shaula && shaula --skills > ~/.agents/skills/shaula/SKILL.md
+```
+
 Native Niri/wlroots area capture uses Shaula's overlay. Portal-based area capture
 uses the desktop's picker directly and does not launch Shaula's overlay.
 

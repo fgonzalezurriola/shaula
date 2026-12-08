@@ -28,7 +28,7 @@ shaula_overlay_protocol_dep = declare_dependency(
 
 executable(
   'shaula-overlay',
-  'native_gtk_overlay.c',
+  ['native_gtk_overlay.c', 'overlay_render.c', 'overlay_toolbar.c'],
   dependencies: [gtk_dep, layer_shell_dep, math_dep,
                  shaula_overlay_selection_dep, shaula_overlay_protocol_dep],
   c_args: [

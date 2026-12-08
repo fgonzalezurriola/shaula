@@ -4,40 +4,15 @@ set -euo pipefail
 SHAULA_BIN="${1:?shaula binary is required}"
 FAKE_CAPTURE_HELPER="${2:?fake capture helper is required}"
 TMP_DIR="$(mktemp -d)"
-HISTORY_PATH="/tmp/shaula/history/latest.v1"
-HISTORY_BACKUP="${TMP_DIR}/history.backup"
-HISTORY_EXISTED=0
-CLIPBOARD_STATE="/tmp/shaula/clipboard/current-image.path"
-CLIPBOARD_BACKUP="${TMP_DIR}/clipboard-state.backup"
-CLIPBOARD_EXISTED=0
+HISTORY_PATH="${TMP_DIR}/state/history/latest.v1"
 
 cleanup() {
-  if [[ ${HISTORY_EXISTED} -eq 1 ]]; then
-    mkdir -p "$(dirname "${HISTORY_PATH}")"
-    cp "${HISTORY_BACKUP}" "${HISTORY_PATH}"
-  else
-    rm -f "${HISTORY_PATH}"
-  fi
-  if [[ ${CLIPBOARD_EXISTED} -eq 1 ]]; then
-    mkdir -p "$(dirname "${CLIPBOARD_STATE}")"
-    cp "${CLIPBOARD_BACKUP}" "${CLIPBOARD_STATE}"
-  else
-    rm -f "${CLIPBOARD_STATE}"
-  fi
   rm -rf "${TMP_DIR}"
 }
 trap cleanup EXIT
 
-if [[ -f "${HISTORY_PATH}" ]]; then
-  HISTORY_EXISTED=1
-  cp "${HISTORY_PATH}" "${HISTORY_BACKUP}"
-fi
-if [[ -f "${CLIPBOARD_STATE}" ]]; then
-  CLIPBOARD_EXISTED=1
-  cp "${CLIPBOARD_STATE}" "${CLIPBOARD_BACKUP}"
-fi
-
-mkdir -p "${TMP_DIR}/bin" /tmp/shaula/history
+export SHAULA_HISTORY_FILE="${HISTORY_PATH}"
+mkdir -p "${TMP_DIR}/bin"
 cat > "${TMP_DIR}/bin/niri" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -66,6 +41,12 @@ fi
 printf 'READY shaula-clipboard/1\n'
 sleep 1
 EOF
+cat > "${TMP_DIR}/bin/wl-paste" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$*" == "--no-newline --type image/png" ]]
+cat "${SHAULA_TEST_CLIPBOARD_IMAGE:?}"
+EOF
 cat > "${TMP_DIR}/bin/notify-send" <<'EOF'
 #!/usr/bin/env bash
 exit 0
@@ -86,6 +67,7 @@ exit 1
 EOF
 chmod +x "${TMP_DIR}/bin/niri" \
   "${TMP_DIR}/bin/shaula-clipboard-provider" \
+  "${TMP_DIR}/bin/wl-paste" \
   "${TMP_DIR}/bin/notify-send" \
   "${TMP_DIR}/bin/portal-capture-helper" \
   "${TMP_DIR}/bin/forbidden-overlay"
@@ -93,6 +75,7 @@ chmod +x "${TMP_DIR}/bin/niri" \
 PATH="${TMP_DIR}/bin:${PATH}"
 export PATH
 export SHAULA_CLIPBOARD_PROVIDER_BIN="${TMP_DIR}/bin/shaula-clipboard-provider"
+export SHAULA_WL_PASTE_BIN="${TMP_DIR}/bin/wl-paste"
 
 capture_path="${TMP_DIR}/noninteractive.png"
 capture_json="$(
@@ -177,7 +160,10 @@ printf '%s\n' "${clipboard_text_error}" | jq -e '
 
 "${SHAULA_BIN}" clipboard copy-image --json --input "${capture_path}" >/dev/null
 import_path="${TMP_DIR}/imported.png"
-import_json="$("${SHAULA_BIN}" clipboard import-image --json --output "${import_path}")"
+import_json="$(
+  SHAULA_TEST_CLIPBOARD_IMAGE="${capture_path}" \
+  "${SHAULA_BIN}" clipboard import-image --json --output "${import_path}"
+)"
 printf '%s\n' "${import_json}" | jq -e --arg path "${import_path}" '
   .ok == true and .result.path == $path
 ' >/dev/null

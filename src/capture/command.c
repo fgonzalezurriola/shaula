@@ -61,8 +61,10 @@ typedef struct {
   gboolean preview;
   gboolean dry_run;
   gboolean simulate_cancel;
+  gboolean no_notify;
   const char *output;
-  const char *window_id;
+  const char *output_name;
+  const char *geometry_text;
   const char *aspect;
   const char *region_mode;
 } CaptureOptions;
@@ -171,6 +173,40 @@ static ShaulaAfterModeConfig mode_defaults(const ShaulaConfig *config,
   return (ShaulaAfterModeConfig){0};
 }
 
+/*
+ * Parses the `--geometry` contract `<x>,<y> <width>x<height>` in full. Signs
+ * other than a leading '-', extra whitespace, zero sizes, and 32-bit overflow
+ * are rejected so callers can report ERR_CLI_USAGE before any capture starts.
+ */
+static gboolean parse_geometry(const char *text, CaptureGeometry *geometry) {
+  g_autoptr(GRegex) pattern =
+      g_regex_new("\\A(-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+)\\z", G_REGEX_RAW,
+                  0, NULL);
+  g_autoptr(GMatchInfo) match = NULL;
+  if (pattern == NULL || !g_regex_match(pattern, text, 0, &match))
+    return FALSE;
+  g_autofree char *x_text = g_match_info_fetch(match, 1);
+  g_autofree char *y_text = g_match_info_fetch(match, 2);
+  g_autofree char *width_text = g_match_info_fetch(match, 3);
+  g_autofree char *height_text = g_match_info_fetch(match, 4);
+  gint64 x = 0;
+  gint64 y = 0;
+  guint64 width = 0;
+  guint64 height = 0;
+  if (!g_ascii_string_to_signed(x_text, 10, G_MININT32, G_MAXINT32, &x, NULL) ||
+      !g_ascii_string_to_signed(y_text, 10, G_MININT32, G_MAXINT32, &y, NULL) ||
+      !g_ascii_string_to_unsigned(width_text, 10, 1, G_MAXUINT32, &width,
+                                  NULL) ||
+      !g_ascii_string_to_unsigned(height_text, 10, 1, G_MAXUINT32, &height,
+                                  NULL))
+    return FALSE;
+  *geometry = (CaptureGeometry){.x = (gint32)x,
+                                .y = (gint32)y,
+                                .width = (guint32)width,
+                                .height = (guint32)height};
+  return TRUE;
+}
+
 static gboolean parse_options(int argc, char **argv, const ShaulaConfig *config,
                               CaptureOptions *options) {
   if (argc < 4)
@@ -197,8 +233,14 @@ static gboolean parse_options(int argc, char **argv, const ShaulaConfig *config,
       options->json = TRUE;
     else if (g_str_equal(argv[i], "--copy"))
       options->copy = TRUE;
+    else if (g_str_equal(argv[i], "--no-copy"))
+      options->copy = FALSE;
     else if (g_str_equal(argv[i], "--save"))
       options->save = TRUE;
+    else if (g_str_equal(argv[i], "--no-save"))
+      options->save = FALSE;
+    else if (g_str_equal(argv[i], "--no-notify"))
+      options->no_notify = TRUE;
     else if (g_str_equal(argv[i], "--preview"))
       options->preview = TRUE;
     else if (g_str_equal(argv[i], "--no-preview"))
@@ -213,8 +255,14 @@ static gboolean parse_options(int argc, char **argv, const ShaulaConfig *config,
       options->region_mode = argv[++i];
     else if (g_str_equal(argv[i], "--output") && i + 1 < argc)
       options->output = argv[++i];
+    else if (g_str_equal(argv[i], "--output-name") && i + 1 < argc)
+      options->output_name = argv[++i];
+    else if (g_str_equal(argv[i], "--geometry") && i + 1 < argc)
+      options->geometry_text = argv[++i];
+    /* Accepted and ignored so `capture window --window-id <id>` still reports
+     * ERR_CAPTURE_MODE_UNSUPPORTED instead of ERR_CLI_USAGE. */
     else if (g_str_equal(argv[i], "--window-id") && i + 1 < argc)
-      options->window_id = argv[++i];
+      i++;
     else if (g_str_equal(argv[i], "--aspect") && i + 1 < argc)
       options->aspect = argv[++i];
     else
@@ -284,12 +332,19 @@ static char *focused_output(void) {
 
 /*
  * Execute one verified capture adapter and preserve portal cancellation,
- * timeout, unavailability, and generic failure as distinct outcomes.
+ * timeout, unavailability, and generic failure as distinct outcomes. A
+ * non-NULL output_name replaces focused-output resolution for native captures
+ * and never falls back to another target. Without it, compositors that cannot
+ * report focus capture every output instead of failing with
+ * ERR_CAPTURE_BACKEND_UNAVAILABLE, and set *focus_unavailable so the wider
+ * capture is reported as a warning.
  */
 static BackendStatus execute_backend(const ShaulaRuntimeDecision *runtime,
                                      const char *mode,
                                      const CaptureGeometry *geometry,
-                                     const char *output) {
+                                     const char *output_name,
+                                     const char *output,
+                                     gboolean *focus_unavailable) {
   ShaulaEnvSpan backend_span =
       shaula_capabilities_backend_label(runtime->backend);
   g_autofree char *backend =
@@ -315,6 +370,9 @@ static BackendStatus execute_backend(const ShaulaRuntimeDecision *runtime,
     if (geometry_text != NULL) {
       arguments[index++] = "--geometry";
       arguments[index++] = geometry_text;
+    } else if (output_name != NULL) {
+      arguments[index++] = "--output-name";
+      arguments[index++] = (char *)output_name;
     }
     arguments[index++] = "--output";
     arguments[index++] = (char *)output;
@@ -340,11 +398,13 @@ static BackendStatus execute_backend(const ShaulaRuntimeDecision *runtime,
       arguments[index++] = geometry_text;
     } else if (g_str_equal(mode, "fullscreen") ||
                g_str_equal(mode, "focused")) {
-      focus = focused_output();
-      if (focus == NULL)
-        return BACKEND_UNAVAILABLE;
-      arguments[index++] = "-o";
-      arguments[index++] = focus;
+      focus = output_name != NULL ? g_strdup(output_name) : focused_output();
+      if (focus != NULL) {
+        arguments[index++] = "-o";
+        arguments[index++] = focus;
+      } else {
+        *focus_unavailable = TRUE;
+      }
     }
     arguments[index++] = (char *)output;
   }
@@ -535,8 +595,9 @@ static gboolean copy_png(const char *path) {
 
 static gboolean append_history(const char *path, guint width, guint height,
                                const char *backend, const char *timestamp) {
-  const char *history_path = "/tmp/shaula/history/latest.v1";
-  (void)g_mkdir_with_parents("/tmp/shaula/history", 0755);
+  g_autofree char *history_path = shaula_capture_state_history_path(1);
+  if (history_path == NULL)
+    return FALSE;
   g_autofree char *existing = NULL;
   gsize length = 0;
   (void)g_file_get_contents(history_path, &existing, &length, NULL);
@@ -639,8 +700,8 @@ int shaula_capture_command_run(int argc, char **argv) {
   if (!parse_options(argc, argv, &config, &options))
     return capture_error(
         "capture", "ERR_CLI_USAGE",
-        "usage: shaula capture <quick|area|fullscreen|all-screens|window|"
-        "previous-area> --json",
+        "usage: shaula capture <quick|area|fullscreen|all-screens|"
+        "previous-area> --json [flags]; see `shaula --help`",
         "{}");
   g_autofree char *command = g_strdup_printf("capture %s", options.mode);
   const gboolean area_mode = g_str_equal(options.mode, "area") ||
@@ -655,6 +716,20 @@ int shaula_capture_command_run(int argc, char **argv) {
       !window_mode)
     return capture_error(command, "ERR_CLI_USAGE", "unsupported capture mode",
                          "{}");
+  if (options.output_name != NULL &&
+      (!fullscreen_mode || options.output_name[0] == '\0'))
+    return capture_error(command, "ERR_CLI_USAGE",
+                         "--output-name requires fullscreen or focused mode "
+                         "and a non-empty output name",
+                         "{\"flag\":\"--output-name\"}");
+  CaptureGeometry geometry = {0};
+  const gboolean explicit_geometry = options.geometry_text != NULL;
+  if (explicit_geometry &&
+      (!area_mode || !parse_geometry(options.geometry_text, &geometry)))
+    return capture_error(command, "ERR_CLI_USAGE",
+                         "--geometry requires area or quick mode and a value "
+                         "like \"X,Y WxH\"",
+                         "{\"flag\":\"--geometry\"}");
 
   ShaulaCapabilitiesEnvironment environment = capabilities_environment();
   ShaulaRuntimeDecision runtime = {0};
@@ -672,6 +747,18 @@ int shaula_capture_command_run(int argc, char **argv) {
         "{\"required\":\"grim on a compatible compositor or a Screenshot portal\"}");
   const gboolean portal_backend =
       shaula_capabilities_uses_portal_backend(runtime) == 1;
+  /* The Screenshot portal cannot target an output or region. Failing here keeps
+   * automation from silently receiving a different capture or a picker. */
+  if (portal_backend && options.output_name != NULL)
+    return capture_error(
+        command, "ERR_CAPTURE_MODE_UNSUPPORTED",
+        "--output-name is unavailable for portal capture",
+        "{\"backend\":\"portal-screenshot\",\"flag\":\"--output-name\"}");
+  if (portal_backend && explicit_geometry)
+    return capture_error(
+        command, "ERR_CAPTURE_MODE_UNSUPPORTED",
+        "--geometry is unavailable for portal capture",
+        "{\"backend\":\"portal-screenshot\",\"flag\":\"--geometry\"}");
   if (previous_mode &&
       shaula_capabilities_previous_area_supported(runtime) != 1)
     return capture_error(command, "ERR_CAPTURE_MODE_UNSUPPORTED",
@@ -687,12 +774,6 @@ int shaula_capture_command_run(int argc, char **argv) {
     return capture_error(command, "ERR_CAPTURE_MODE_UNSUPPORTED",
                          "capture mode is unsupported by runtime capabilities",
                          "{}");
-  if (window_mode && options.window_id == NULL &&
-      g_getenv("SHAULA_WINDOW_ID") == NULL &&
-      !env_flag("SHAULA_WINDOW_TARGET_RESOLVED"))
-    return capture_error(command, "ERR_WINDOW_TARGET_UNRESOLVED",
-                         "window target could not be resolved",
-                         "{\"mode\":\"window\"}");
 
   g_autoptr(ShaulaCaptureStateSession) session = NULL;
   ShaulaCaptureStateStatus session_status =
@@ -704,10 +785,9 @@ int shaula_capture_command_run(int argc, char **argv) {
     return capture_error(command, "ERR_OUTPUT_PATH_INVALID",
                          "capture runtime state is unavailable", "{}");
 
-  CaptureGeometry geometry = {0};
   g_auto(FrozenSource) frozen = {0};
   g_autofree char *confirm_action = NULL;
-  if (area_mode && !portal_backend) {
+  if (area_mode && !portal_backend && !explicit_geometry) {
     if (g_str_equal(options.region_mode, "frozen") &&
         !options.dry_run &&
         (g_getenv("SHAULA_OVERLAY_HELPER_STDIO_TEST_MODE") == NULL ||
@@ -778,6 +858,8 @@ int shaula_capture_command_run(int argc, char **argv) {
   }
 
   const char *backend_mode = area_mode || previous_mode ? "area" : options.mode;
+  gboolean focus_unavailable = FALSE;
+  const gint64 capture_started = g_get_monotonic_time();
   BackendStatus backend_status =
       area_mode && frozen.path != NULL
           ? (crop_frozen_source(&frozen, output) ? BACKEND_OK
@@ -786,7 +868,7 @@ int shaula_capture_command_run(int argc, char **argv) {
                             !portal_backend && (area_mode || previous_mode)
                                 ? &geometry
                                 : NULL,
-                            output);
+                            options.output_name, output, &focus_unavailable);
   if (backend_status != BACKEND_OK) {
     if (backend_status == BACKEND_CANCELLED)
       return capture_error(command, "ERR_SELECTION_CANCELLED",
@@ -810,10 +892,12 @@ int shaula_capture_command_run(int argc, char **argv) {
     return capture_error(command, "ERR_CAPTURE_BACKEND_UNAVAILABLE",
                          "capture backend did not produce a valid PNG", "{}");
   }
+  const gint64 latency_ms = (g_get_monotonic_time() - capture_started) / 1000;
   guint width = (guint)gdk_pixbuf_get_width(image);
   guint height = (guint)gdk_pixbuf_get_height(image);
 
-  if ((area_mode || previous_mode) &&
+  /* Explicit regions are programmatic; previous-area belongs to the user. */
+  if ((area_mode || previous_mode) && !explicit_geometry &&
       runtime.backend != SHAULA_BACKEND_KIND_PORTAL_SCREENSHOT) {
     (void)shaula_capture_state_previous_store(
         (ShaulaCaptureStateGeometry){.x = geometry.x,
@@ -840,7 +924,7 @@ int shaula_capture_command_run(int argc, char **argv) {
   gboolean preview_saved = FALSE;
   g_autofree char *preview_action = NULL;
   g_autofree char *preview_saved_path = NULL;
-  if (options.save && config.notifications_success)
+  if (options.save && !options.no_notify && config.notifications_success)
     (void)spawn_saved_notification(output,
                                    config.notifications_thumbnails);
   if (options.preview)
@@ -875,6 +959,12 @@ int shaula_capture_command_run(int argc, char **argv) {
     g_string_append(warnings, "\"recent_captures_unavailable\"");
     warning = TRUE;
   }
+  if (focus_unavailable) {
+    if (warning)
+      g_string_append_c(warnings, ',');
+    g_string_append(warnings, "\"focused_output_unavailable\"");
+    warning = TRUE;
+  }
   if (shaula_capabilities_uses_portal_backend(runtime) == 1) {
     if (warning)
       g_string_append_c(warnings, ',');
@@ -882,30 +972,29 @@ int shaula_capture_command_run(int argc, char **argv) {
   }
   g_string_append_c(warnings, ']');
 
-  guint latency = area_mode ? 12 : (all_mode ? 16 : 14);
   g_print(
       "{\"ok\":true,\"contract_version\":\"1.0.0\",\"command\":"
       "\"capture %s\",\"timestamp\":\"%s\",\"mode\":\"%s\","
       "\"path\":%s,\"mime\":\"image/png\",\"dimensions\":{\"width\":%u,"
-      "\"height\":%u},\"backend_used\":%s,\"latency_ms\":%u,"
+      "\"height\":%u},\"backend_used\":%s,\"latency_ms\":%" G_GINT64_FORMAT ","
       "\"degraded\":%s,\"saved\":{\"ok\":%s,\"path\":%s,\"error\":null},"
       "\"clipboard\":{\"ok\":%s,\"error\":null},\"preview\":{"
       "\"attempted\":%s,\"ok\":%s,\"error\":null,\"action\":%s,"
       "\"copied\":%s,\"saved\":%s,\"saved_path\":%s},\"partial\":%s,"
       "\"result\":{\"mode\":\"%s\",\"path\":%s,\"mime\":\"image/png\","
       "\"dimensions\":{\"width\":%u,\"height\":%u},\"backend_used\":%s,"
-      "\"latency_ms\":%u,\"saved\":{\"ok\":%s,\"path\":%s},"
+      "\"latency_ms\":%" G_GINT64_FORMAT ",\"saved\":{\"ok\":%s,\"path\":%s},"
       "\"clipboard\":{\"ok\":%s},\"preview\":{\"attempted\":%s,\"ok\":%s,"
       "\"error\":null,\"action\":%s,\"copied\":%s,\"saved\":%s,"
       "\"saved_path\":%s}},\"warnings\":%s}\n",
       options.mode, capture_timestamp, options.mode, path_json, width, height,
-      backend_json, latency,
+      backend_json, latency_ms,
       json_bool(shaula_capabilities_degraded_backend(runtime) == 1),
       json_bool(options.save), options.save ? path_json : "null",
       json_bool(options.copy && clipboard_ok), json_bool(preview_attempted),
       json_bool(preview_ok), preview_action_json, json_bool(preview_copied),
       json_bool(preview_saved), preview_saved_path_json, json_bool(partial),
-      options.mode, path_json, width, height, backend_json, latency,
+      options.mode, path_json, width, height, backend_json, latency_ms,
       json_bool(options.save), options.save ? path_json : "null",
       json_bool(options.copy && clipboard_ok), json_bool(preview_attempted),
       json_bool(preview_ok), preview_action_json, json_bool(preview_copied),

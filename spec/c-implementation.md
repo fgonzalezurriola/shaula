@@ -74,7 +74,8 @@ Use these suffixes consistently:
   cancellable context.
 - NUL-terminated text and arbitrary bytes are distinct interfaces. Binary
   buffers are never passed to text parsers before explicit validation.
-- Embedded NUL bytes must not cause silent truncation.
+- Embedded NUL bytes must not cause silent truncation. Strings decoded by
+  JSON-GLib are the exception: an escaped NUL ends the string.
 - Collection element ownership is fixed and documented. Removal semantics state
   whether elements are destroyed, returned, or transferred.
 - Array growth and allocation arithmetic check overflow before allocation.

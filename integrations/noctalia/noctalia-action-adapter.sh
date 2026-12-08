@@ -48,7 +48,7 @@ if [[ "${MODE}" == "action" && -z "${ACTION_ID}" ]]; then
   exit 1
 fi
 
-if [[ "${MODE}" == "action" && ${EXECUTE} -eq 1 && "${ACTION_ID}" != "open-clipboard-image" && ! -x "${SHAULA_BIN}" ]]; then
+if [[ "${MODE}" == "action" && ${EXECUTE} -eq 1 && ! -x "${SHAULA_BIN}" ]]; then
   echo "ERR_NOCTALIA_ADAPTER_EXECUTION_UNAVAILABLE reason=shaula_binary_missing path=${SHAULA_BIN}" >&2
   exit 1
 fi
@@ -158,32 +158,13 @@ execute_open_target() {
   set -e
 }
 
+# Imports the current Wayland clipboard image and prints the resulting PNG path.
+# Any import failure is ERR_NOCTALIA_ACTION_CLIPBOARD_IMAGE_MISSING to the caller.
 resolve_clipboard_image_path() {
-  local state_file="${SHAULA_CLIPBOARD_STATE_FILE:-/tmp/shaula/clipboard/current-image.path}"
-
-  if [[ ! -f "${state_file}" ]]; then
-    return 1
-  fi
-
-  local raw_path
-  raw_path="$(python3 - "${state_file}" <<'PY'
-import pathlib
-import sys
-
-path = pathlib.Path(sys.argv[1])
-try:
-    content = path.read_text(encoding="utf-8").strip()
-except Exception:
-    content = ""
-print(content)
-PY
-)"
-
-  if [[ -z "${raw_path}" ]]; then
-    return 1
-  fi
-
-  printf '%s' "${raw_path}"
+  local import_json
+  import_json="$("${SHAULA_BIN}" clipboard import-image --json 2>/dev/null)" || return 1
+  python3 -c 'import json, sys; print(json.loads(sys.argv[1])["result"]["path"])' \
+    "${import_json}"
 }
 
 build_action_entry() {
@@ -242,7 +223,7 @@ if [[ "${ACTION_ID}" == "open-output-folder" || "${ACTION_ID}" == "open-clipboar
   else
     clipboard_path="$(resolve_clipboard_image_path || true)"
     if [[ -z "${clipboard_path}" || ! -f "${clipboard_path}" ]]; then
-      OPEN_ACTION_OUTPUT="ERR_NOCTALIA_ACTION_CLIPBOARD_IMAGE_MISSING path=/tmp/shaula/clipboard/current-image.path"
+      OPEN_ACTION_OUTPUT="ERR_NOCTALIA_ACTION_CLIPBOARD_IMAGE_MISSING"
       OPEN_ACTION_RC=66
       warning_token="noctalia_open_clipboard_image_missing"
     else

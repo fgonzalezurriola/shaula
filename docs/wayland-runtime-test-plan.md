@@ -101,12 +101,12 @@ Clipboard lifetime can be inspected without a separate clipboard command:
 
 ```bash
 shaula clipboard copy-text --text first --json
-pgrep -af shaula-clipboard-provider
+pgrep -af wl-copy
 shaula clipboard copy-text --text second --json
-pgrep -af shaula-clipboard-provider
+pgrep -af wl-copy
 ```
 
-There should be one current provider after replacement. Confirm the actual
+There should be one current `wl-copy` owner after replacement. Confirm the actual
 content by pasting into a normal Wayland application or with Preview's GTK/GDK
 paste action.
 
@@ -176,7 +176,7 @@ Expected:
 - Native Area uses Shaula's overlay.
 - Fullscreen targets the focused output.
 - All Screens captures the compositor layout.
-- Copy uses `shaula-clipboard-provider` and survives caller exit.
+- Copy uses `wl-copy` and survives caller exit.
 - Removing `grim` causes a verified portal fallback, or a deterministic failure
   when the portal is absent.
 

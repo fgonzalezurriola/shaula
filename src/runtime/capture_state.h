@@ -25,8 +25,8 @@ typedef struct {
 } ShaulaCaptureStateGeometry;
 
 /*
- * Capture runtime state owns every capture-specific runtime location and its
- * persistence mechanics. The capture lifecycle owns sequencing only, including
+ * Capture state owns every capture-specific runtime and history location and
+ * its persistence mechanics. The capture lifecycle owns sequencing only, including
  * the requirement to release the session before launching Preview.
  *
  * Returned paths are GLib-owned strings released with g_free(). Previous-area
@@ -40,6 +40,15 @@ void shaula_capture_state_session_release(ShaulaCaptureStateSession *session);
 
 char *shaula_capture_state_capture_directory(void);
 char *shaula_capture_state_overlay_background_path(int64_t identity);
+
+/*
+ * History is private, persistent user state: SHAULA_HISTORY_FILE (trimmed,
+ * non-empty) when set, otherwise shaula/history/latest.v1 in the XDG state
+ * directory. Writers pass a nonzero create_parent to create missing parent
+ * directories with mode 0700; NULL then means the history store is unavailable.
+ * Readers pass zero so listing history never touches the filesystem layout.
+ */
+char *shaula_capture_state_history_path(int32_t create_parent);
 
 ShaulaCaptureStateStatus
 shaula_capture_state_previous_load(int32_t *out_present,
