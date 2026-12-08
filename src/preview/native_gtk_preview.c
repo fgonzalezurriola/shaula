@@ -6,6 +6,7 @@
 
 #include "preview_canvas.h"
 #include "preview_icons.h"
+#include "preview_render.h"
 #include "preview_state.h"
 #include "preview_system_clipboard.h"
 #include "preview_toolbar.h"
@@ -90,8 +91,10 @@ static GtkWidget *build_preview_root(GtkWidget *topbar, GtkWidget *canvas) {
   return root;
 }
 
-static void sweep_stale_temp_dir(const char *dir, gint64 now_us,
-                                 gint64 ttl_us) {
+/* A NULL prefix sweeps every PNG, so it is only valid for directories Shaula
+ * owns. Shared directories must pass a Shaula-specific prefix. */
+static void sweep_stale_temp_dir(const char *dir, const char *prefix,
+                                 gint64 now_us, gint64 ttl_us) {
   if (dir == NULL || dir[0] == '\0')
     return;
 
@@ -101,14 +104,13 @@ static void sweep_stale_temp_dir(const char *dir, gint64 now_us,
 
   const char *name = NULL;
   while ((name = g_dir_read_name(handle)) != NULL) {
-    if (!(g_str_has_prefix(name, "capture-") ||
-          g_str_has_prefix(name, "shaula-preview-")) ||
+    if ((prefix != NULL && !g_str_has_prefix(name, prefix)) ||
         !g_str_has_suffix(name, ".png"))
       continue;
 
     char *path = g_build_filename(dir, name, NULL);
     GStatBuf st;
-    if (g_stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
+    if (g_lstat(path, &st) == 0 && S_ISREG(st.st_mode)) {
       gint64 age_us = now_us - ((gint64)st.st_mtime * G_USEC_PER_SEC);
       if (age_us > ttl_us)
         g_unlink(path);
@@ -122,14 +124,14 @@ static void sweep_stale_temp_dir(const char *dir, gint64 now_us,
 static void sweep_stale_shaula_temps(void) {
   const gint64 ttl_us = ((gint64)24) * 60 * 60 * G_USEC_PER_SEC;
   const gint64 now_us = g_get_real_time();
-  sweep_stale_temp_dir("/tmp/shaula/captures", now_us, ttl_us);
-  sweep_stale_temp_dir(g_get_tmp_dir(), now_us, ttl_us);
+  sweep_stale_temp_dir(g_get_tmp_dir(), SHAULA_PREVIEW_TEMP_PREFIX, now_us,
+                       ttl_us);
 
   const char *runtime_dir = g_getenv("XDG_RUNTIME_DIR");
   if (runtime_dir != NULL && runtime_dir[0] != '\0') {
     char *runtime_captures =
         g_build_filename(runtime_dir, "shaula", "captures", NULL);
-    sweep_stale_temp_dir(runtime_captures, now_us, ttl_us);
+    sweep_stale_temp_dir(runtime_captures, NULL, now_us, ttl_us);
     g_free(runtime_captures);
   }
 }

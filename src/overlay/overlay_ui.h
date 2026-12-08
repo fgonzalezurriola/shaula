@@ -52,7 +52,6 @@ typedef struct ShaulaOverlayState {
   cairo_surface_t *background_surface;
   int background_surface_width;
   int background_surface_height;
-  ShaulaPoint output_origin;
   ShaulaOverlaySelectionSession *selection_session;
   ShaulaOverlayLaunch launch;
   ShaulaOverlaySelectionView selection_view;

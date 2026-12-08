@@ -15,8 +15,6 @@ int shaula_native_gtk_overlay_run(void);
 
 static GdkMonitor *monitor_for_output(ShaulaOverlayState *state) {
   const char *name = state->launch.output_name;
-  if (name == NULL || name[0] == '\0')
-    return NULL;
   GdkDisplay *display = gdk_display_get_default();
   if (display == NULL)
     return NULL;
@@ -28,12 +26,19 @@ static GdkMonitor *monitor_for_output(ShaulaOverlayState *state) {
       continue;
     GdkMonitor *monitor = GDK_MONITOR(object);
     const char *connector = gdk_monitor_get_connector(monitor);
-    if (connector != NULL && strcmp(connector, name) == 0) {
+    if (count == 1 || (name != NULL && g_strcmp0(connector, name) == 0))
       return monitor;
-    }
     g_object_unref(object);
   }
-  return NULL;
+  /* Compositors without a focus probe pass no name and pick the output
+   * themselves; it is known once the surface is mapped. */
+  GdkSurface *surface = state->window != NULL
+                            ? gtk_native_get_surface(GTK_NATIVE(state->window))
+                            : NULL;
+  GdkMonitor *mapped = surface != NULL
+                           ? gdk_display_get_monitor_at_surface(display, surface)
+                           : NULL;
+  return mapped != NULL ? g_object_ref(mapped) : NULL;
 }
 
 static ShaulaPoint initial_surface_size(ShaulaOverlayState *state) {
@@ -70,6 +75,10 @@ gboolean shaula_overlay_ui_capture_on_release(ShaulaOverlayState *state) {
   return state->interaction_mode == INTERACTION_QUICK;
 }
 
+/* Runtime boundary: selection is edited in output-local surface coordinates,
+ * but helper JSON must emit compositor-layout coordinates for grim `-g`. It is
+ * resolved per outcome because the output can be unknown until the map.
+ */
 static ShaulaPoint current_output_origin(ShaulaOverlayState *state) {
   GdkMonitor *monitor = monitor_for_output(state);
   if (monitor != NULL) {
@@ -154,7 +163,8 @@ static void confirm_with_action(ShaulaOverlayState *state, const char *action) {
   ShaulaRect selection = state->selection_view.selection;
   const char *aspect =
       state->selection_view.has_aspect ? state->aspect_output_label : "Free";
-  ShaulaPoint bounds = initial_surface_size(state);
+  ShaulaPoint bounds = shaula_overlay_ui_output_size(state);
+  ShaulaPoint origin = current_output_origin(state);
   ShaulaOverlayAction outcome_action = SHAULA_OVERLAY_ACTION_CAPTURE;
   if (g_str_equal(action, "copy"))
     outcome_action = SHAULA_OVERLAY_ACTION_COPY;
@@ -164,13 +174,13 @@ static void confirm_with_action(ShaulaOverlayState *state, const char *action) {
   shaula_overlay_outcome_init(&outcome);
   shaula_overlay_outcome_set_success(
       &outcome, outcome_action, aspect,
-      (ShaulaRect){.x = selection.x + state->output_origin.x,
-                   .y = selection.y + state->output_origin.y,
+      (ShaulaRect){.x = selection.x + origin.x,
+                   .y = selection.y + origin.y,
                    .width = selection.width,
                    .height = selection.height},
       selection,
-      (ShaulaRect){.x = state->output_origin.x,
-                   .y = state->output_origin.y,
+      (ShaulaRect){.x = origin.x,
+                   .y = origin.y,
                    .width = bounds.x,
                    .height = bounds.y},
       state->launch.output_name);
@@ -199,8 +209,9 @@ void shaula_overlay_ui_cancel(ShaulaOverlayState *state) {
   shaula_overlay_outcome_init(&outcome);
   if (state->selection_view.confirmable) {
     ShaulaRect selection = state->selection_view.selection;
-    ShaulaRect global = {.x = selection.x + state->output_origin.x,
-                         .y = selection.y + state->output_origin.y,
+    ShaulaPoint origin = current_output_origin(state);
+    ShaulaRect global = {.x = selection.x + origin.x,
+                         .y = selection.y + origin.y,
                          .width = selection.width,
                          .height = selection.height};
     shaula_overlay_outcome_set_cancel(&outcome, &global);
@@ -481,11 +492,6 @@ static void setup_overlay_window(ShaulaOverlayState *state) {
   gtk_layer_set_anchor(GTK_WINDOW(window), GTK_LAYER_SHELL_EDGE_RIGHT, TRUE);
   gtk_layer_set_exclusive_zone(GTK_WINDOW(window), -1);
 
-  /* Runtime boundary: selection is edited in output-local surface
-   * coordinates, but helper JSON must emit compositor-layout coordinates for
-   * grim `-g`. This makes monitor-origin changes idempotent after hotplug.
-   */
-  state->output_origin = current_output_origin(state);
   ShaulaPoint size = initial_surface_size(state);
   shaula_overlay_selection_session_set_bounds(state->selection_session, size);
   shaula_overlay_ui_sync_selection_view(state);

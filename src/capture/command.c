@@ -58,6 +58,7 @@ typedef struct {
   gboolean json;
   gboolean copy;
   gboolean save;
+  gboolean save_explicit;
   gboolean preview;
   gboolean dry_run;
   gboolean simulate_cancel;
@@ -120,8 +121,36 @@ static char *json_timestamp(void) {
   return copy;
 }
 
+/* Set once options are parsed; usage and config errors stay stdout-only. */
+static gboolean notify_failures = FALSE;
+
+/* Best-effort and detached, so it never delays or changes the capture JSON. */
+static void notify_detached(const char *summary, const char *body,
+                            gboolean error) {
+  char *argv[] = {"notify-send",
+                  "--app-name=Shaula",
+                  error ? "--expire-time=5000" : "--expire-time=2500",
+                  error ? "--urgency=normal" : "--transient",
+                  (char *)summary,
+                  (char *)body,
+                  NULL};
+  (void)g_spawn_async(NULL, argv, NULL,
+                      G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL |
+                          G_SPAWN_STDERR_TO_DEV_NULL,
+                      NULL, NULL, NULL, NULL);
+}
+
+/*
+ * Shortcut and launcher captures have no visible stdout, so a failure the user
+ * did not cause must also reach the desktop. Cancelling or pressing the
+ * shortcut twice is not a failure.
+ */
 static int capture_error(const char *command, const char *code,
                          const char *message, const char *details) {
+  if (notify_failures && !g_str_equal(code, "ERR_CLI_USAGE") &&
+      !g_str_equal(code, "ERR_SELECTION_CANCELLED") &&
+      !g_str_equal(code, "ERR_CAPTURE_IN_PROGRESS"))
+    notify_detached("Could not capture screenshot", message, TRUE);
   const ShaulaErrorSpec *spec = shaula_error_taxonomy_spec_for(error_span(code));
   ShaulaJsonOwnedBytes output = {0};
   if (shaula_json_basic_error_build(
@@ -236,9 +265,9 @@ static gboolean parse_options(int argc, char **argv, const ShaulaConfig *config,
     else if (g_str_equal(argv[i], "--no-copy"))
       options->copy = FALSE;
     else if (g_str_equal(argv[i], "--save"))
-      options->save = TRUE;
+      options->save = options->save_explicit = TRUE;
     else if (g_str_equal(argv[i], "--no-save"))
-      options->save = FALSE;
+      options->save = options->save_explicit = FALSE;
     else if (g_str_equal(argv[i], "--no-notify"))
       options->no_notify = TRUE;
     else if (g_str_equal(argv[i], "--preview"))
@@ -273,6 +302,10 @@ static gboolean parse_options(int argc, char **argv, const ShaulaConfig *config,
     return FALSE;
   if (options->dry_run)
     options->preview = FALSE;
+  /* Configured folder saves belong to the direct path. With Preview open, its
+   * Save, Save As, and Done actions own the durable file. */
+  if (options->preview && !options->save_explicit)
+    options->save = FALSE;
   return options->json;
 }
 
@@ -281,7 +314,9 @@ static char *resolve_output(const CaptureOptions *options,
   if (options->output != NULL) {
     if (strstr(options->output, "::invalid::") != NULL)
       return NULL;
-    return g_strdup(options->output);
+    /* History and notifications outlive this working directory, and grim would
+     * read a bare "-" as stdout. */
+    return g_canonicalize_filename(options->output, NULL);
   }
   g_autofree char *directory = NULL;
   if (options->save) {
@@ -428,13 +463,30 @@ static BackendStatus execute_backend(const ShaulaRuntimeDecision *runtime,
   return BACKEND_UNAVAILABLE;
 }
 
-/* Captures the exact frame shown by a frozen overlay before the helper opens. */
+/* Removes backgrounds left by killed captures. The caller holds the session
+ * lock, so no live overlay can still be using one. */
+static void remove_stale_backgrounds(const char *background_path) {
+  g_autofree char *directory = g_path_get_dirname(background_path);
+  g_autoptr(GDir) dir = g_dir_open(directory, 0, NULL);
+  const char *name = NULL;
+  while (dir != NULL && (name = g_dir_read_name(dir)) != NULL) {
+    if (!g_str_has_prefix(name, "background-"))
+      continue;
+    g_autofree char *path = g_build_filename(directory, name, NULL);
+    (void)g_unlink(path);
+  }
+}
+
+/*
+ * Captures the exact frame shown by a frozen overlay before the helper opens.
+ * The user waits for this file, so it skips PNG compression: on a 1080p output
+ * grim drops from about 250 ms to 25 ms.
+ */
 static gboolean prepare_frozen_source(FrozenSource *source) {
   const char *existing = g_getenv("SHAULA_OVERLAY_BACKGROUND_PATH");
   if (existing != NULL && existing[0] != '\0') {
     source->path = g_strdup(existing);
     source->cleanup = FALSE;
-    source->output_name = focused_output();
     return g_file_test(source->path, G_FILE_TEST_IS_REGULAR);
   }
   if (env_flag("SHAULA_OVERLAY_DISABLE_BACKGROUND"))
@@ -443,13 +495,13 @@ static gboolean prepare_frozen_source(FrozenSource *source) {
       g_get_real_time() / 1000);
   if (source->path == NULL)
     return FALSE;
-  source->output_name = focused_output();
+  remove_stale_backgrounds(source->path);
   source->cleanup = TRUE;
   g_autofree char *grim = shaula_executable_find_grim();
   if (grim == NULL)
     return FALSE;
-  char *arguments[5] = {grim, NULL, NULL, NULL, NULL};
-  int index = 1;
+  char *arguments[7] = {grim, "-l", "0", NULL, NULL, NULL, NULL};
+  int index = 3;
   if (source->output_name != NULL) {
     arguments[index++] = "-o";
     arguments[index++] = source->output_name;
@@ -595,6 +647,9 @@ static gboolean copy_png(const char *path) {
 
 static gboolean append_history(const char *path, guint width, guint height,
                                const char *backend, const char *timestamp) {
+  /* These bytes separate records and fields in the history format. */
+  if (strpbrk(path, "|\n") != NULL)
+    return FALSE;
   g_autofree char *history_path = shaula_capture_state_history_path(1);
   if (history_path == NULL)
     return FALSE;
@@ -620,7 +675,8 @@ static gboolean append_history(const char *path, guint width, guint height,
 }
 
 static gboolean run_preview(const char *path, const ShaulaConfig *config,
-                            char **action, gboolean *copied, gboolean *saved,
+                            gboolean copy_on_accept, char **action,
+                            gboolean *copied, gboolean *saved,
                             char **saved_path) {
   g_autofree char *helper =
       shaula_executable_resolve_helper("SHAULA_PREVIEW_HELPER_BIN",
@@ -631,12 +687,9 @@ static gboolean run_preview(const char *path, const ShaulaConfig *config,
   g_auto(GStrv) envp = g_get_environ();
   envp = g_environ_setenv(envp, "SHAULA_BIN", self != NULL ? self : "shaula",
                           TRUE);
-  envp = g_environ_setenv(envp, "SHAULA_PREVIEW_COPY_ON_ACCEPT", "0", TRUE);
-  envp = g_environ_setenv(envp, "SHAULA_PREVIEW_CLOSE_ON_SAVE",
-                          config->close_preview_on_save ? "1" : "0", TRUE);
-  envp = g_environ_setenv(envp, "SHAULA_SAVE_FOLDER", config->save_folder, TRUE);
-  envp = g_environ_setenv(envp, "SHAULA_FILENAME_TEMPLATE",
-                          config->filename_template, TRUE);
+  envp = g_environ_setenv(envp, "SHAULA_PREVIEW_COPY_ON_ACCEPT",
+                          copy_on_accept ? "1" : "0", TRUE);
+  envp = shaula_config_preview_environment_apply(envp, config);
   const char *arguments[] = {helper, path, NULL};
   g_autofree char *stdout_text = NULL;
   g_autofree char *stderr_text = NULL;
@@ -703,6 +756,8 @@ int shaula_capture_command_run(int argc, char **argv) {
         "usage: shaula capture <quick|area|fullscreen|all-screens|"
         "previous-area> --json [flags]; see `shaula --help`",
         "{}");
+  notify_failures =
+      config.notifications_errors && !options.no_notify && !options.dry_run;
   g_autofree char *command = g_strdup_printf("capture %s", options.mode);
   const gboolean area_mode = g_str_equal(options.mode, "area") ||
                              g_str_equal(options.mode, "quick");
@@ -788,6 +843,10 @@ int shaula_capture_command_run(int argc, char **argv) {
   g_auto(FrozenSource) frozen = {0};
   g_autofree char *confirm_action = NULL;
   if (area_mode && !portal_backend && !explicit_geometry) {
+    /* Live and frozen overlays both need the output: it anchors the surface and
+     * offsets the selection into global coordinates for grim. */
+    if (!options.dry_run)
+      frozen.output_name = focused_output();
     if (g_str_equal(options.region_mode, "frozen") &&
         !options.dry_run &&
         (g_getenv("SHAULA_OVERLAY_HELPER_STDIO_TEST_MODE") == NULL ||
@@ -924,12 +983,19 @@ int shaula_capture_command_run(int argc, char **argv) {
   gboolean preview_saved = FALSE;
   g_autofree char *preview_action = NULL;
   g_autofree char *preview_saved_path = NULL;
-  if (options.save && !options.no_notify && config.notifications_success)
-    (void)spawn_saved_notification(output,
-                                   config.notifications_thumbnails);
+  if (options.copy && !clipboard_ok && notify_failures)
+    notify_detached("Could not copy screenshot", "Copy failed", TRUE);
+  if (!options.no_notify && config.notifications_success) {
+    if (options.save)
+      (void)spawn_saved_notification(output, config.notifications_thumbnails);
+    else if (clipboard_ok && !options.preview)
+      notify_detached("Screenshot captured",
+                      "You can paste the image from the clipboard.", FALSE);
+  }
   if (options.preview)
-    preview_ok = run_preview(output, &config, &preview_action, &preview_copied,
-                             &preview_saved, &preview_saved_path);
+    preview_ok = run_preview(output, &config, options.copy, &preview_action,
+                             &preview_copied, &preview_saved,
+                             &preview_saved_path);
 
   g_autofree char *path_json = json_string(output);
   g_autofree char *backend_json = json_string(backend);

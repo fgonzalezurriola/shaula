@@ -12,7 +12,14 @@ cleanup() {
 trap cleanup EXIT
 
 export SHAULA_HISTORY_FILE="${HISTORY_PATH}"
+# Captures write previous-area, history, and the bounded recent-captures cache,
+# so the real user directories would lose entries on every run.
+export XDG_CACHE_HOME="${TMP_DIR}/cache"
+export XDG_CONFIG_HOME="${TMP_DIR}/config"
+export XDG_RUNTIME_DIR="${TMP_DIR}/runtime"
+export XDG_STATE_HOME="${TMP_DIR}/state"
 mkdir -p "${TMP_DIR}/bin"
+mkdir -m 0700 "${XDG_RUNTIME_DIR}"
 cat > "${TMP_DIR}/bin/niri" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail

@@ -38,15 +38,7 @@ int shaula_preview_command_run(int argc, char **argv) {
   gboolean loaded = FALSE;
   g_autofree char *config_path = shaula_config_path_new();
   (void)shaula_config_load(config_path, &config, &loaded);
-  envp = g_environ_setenv(envp, "SHAULA_PREVIEW_CLOSE_ON_SAVE",
-                          config.close_preview_on_save ? "1" : "0", TRUE);
-  g_autofree char *width = g_strdup_printf("%u", config.preview_width);
-  g_autofree char *height = g_strdup_printf("%u", config.preview_height);
-  envp = g_environ_setenv(envp, "SHAULA_PREVIEW_WINDOW_WIDTH", width, TRUE);
-  envp = g_environ_setenv(envp, "SHAULA_PREVIEW_WINDOW_HEIGHT", height, TRUE);
-  envp = g_environ_setenv(envp, "SHAULA_SAVE_FOLDER", config.save_folder, TRUE);
-  envp = g_environ_setenv(envp, "SHAULA_FILENAME_TEMPLATE",
-                          config.filename_template, TRUE);
+  envp = shaula_config_preview_environment_apply(envp, &config);
 
   const char *helper_argv[] = {helper, path, NULL};
   g_autofree char *stdout_text = NULL;

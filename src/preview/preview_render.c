@@ -12,6 +12,32 @@ static GQuark render_error_quark(void) {
   return g_quark_from_static_string("shaula-preview-render");
 }
 
+/* Copy and Save block the UI on this encode. GDK Pixbuf at level 2 is several
+ * times faster than cairo_surface_write_to_png(). An opaque composite is
+ * exported without its redundant alpha channel, as Cairo does.
+ */
+static gboolean write_surface_png(cairo_surface_t *surface, gboolean opaque,
+                                  const char *path, GError **error) {
+  cairo_surface_flush(surface);
+  int width = cairo_image_surface_get_width(surface);
+  int height = cairo_image_surface_get_height(surface);
+  cairo_surface_t *source = cairo_image_surface_create_for_data(
+      cairo_image_surface_get_data(surface),
+      opaque ? CAIRO_FORMAT_RGB24 : CAIRO_FORMAT_ARGB32, width, height,
+      cairo_image_surface_get_stride(surface));
+  GdkPixbuf *pixbuf =
+      gdk_pixbuf_get_from_surface(source, 0, 0, width, height);
+  cairo_surface_destroy(source);
+  if (pixbuf == NULL) {
+    g_set_error(error, render_error_quark(), 4, "failed to read rendered image");
+    return FALSE;
+  }
+  gboolean written =
+      gdk_pixbuf_save(pixbuf, path, "png", error, "compression", "2", NULL);
+  g_object_unref(pixbuf);
+  return written;
+}
+
 /* Runtime boundary: render the current preview state into a temporary PNG used
  * by both copy and save. The output is the base image currently visible in the
  * canvas plus vector annotations and document effects in image coordinates.
@@ -59,7 +85,8 @@ char *shaula_render_composited_png_temp(ShaulaPreviewState *state,
   int fd = -1;
   for (int attempt = 0; attempt < 100; attempt += 1) {
     guint token = g_random_int() & 0xffffffu;
-    path = g_strdup_printf("%s/preview-%06x.png", g_get_tmp_dir(), token);
+    path = g_strdup_printf("%s/" SHAULA_PREVIEW_TEMP_PREFIX "%06x.png",
+                           g_get_tmp_dir(), token);
     fd = g_open(path, O_CREAT | O_EXCL | O_WRONLY, 0600);
     if (fd >= 0)
       break;
@@ -76,11 +103,10 @@ char *shaula_render_composited_png_temp(ShaulaPreviewState *state,
   }
   close(fd);
 
-  cairo_status_t status = cairo_surface_write_to_png(surface, path);
+  gboolean written = write_surface_png(
+      surface, !gdk_pixbuf_get_has_alpha(state->document.image), path, error);
   cairo_surface_destroy(surface);
-  if (status != CAIRO_STATUS_SUCCESS) {
-    g_set_error(error, render_error_quark(), 4, "failed to write PNG: %s",
-                cairo_status_to_string(status));
+  if (!written) {
     g_unlink(path);
     g_free(path);
     return NULL;

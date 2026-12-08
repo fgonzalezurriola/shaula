@@ -125,12 +125,13 @@ Supported `capture.region_capture_mode` values:
 
 Default after-capture behavior:
 
-- quick and area show preview and copy on accept, without automatic folder save.
+- quick and area copy the capture, show preview, and copy the edited image again
+  on accept, without automatic folder save.
 - fullscreen and all-screens skip preview, copy to clipboard, and save to the
   configured screenshot folder.
 
 `save_to_folder` applies to the direct post-capture path only when preview is
-skipped. When preview opens, Save, Save As, or Done owns durable persistence.
+skipped. An explicit `--save` still saves before preview opens. When preview opens, Save, Save As, or Done owns durable persistence.
 
 Supported `preview.window.mode` values:
 
@@ -168,7 +169,7 @@ preview Ctrl+S quick save sends the screenshot notification and then closes the
 preview window. Failed saves keep the preview open.
 
 `notifications.success` controls successful save/copy banners,
-`notifications.errors` controls save/copy failure banners, and
+`notifications.errors` controls capture, save, and copy failure banners, and
 `notifications.thumbnails` controls screenshot image hints on eligible saved
 notifications. Shaula sends thumbnails using the Freedesktop image-path hint. If
 your notification daemon does not show them, check that image/icon display is

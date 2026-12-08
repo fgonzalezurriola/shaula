@@ -766,3 +766,28 @@ ShaulaConfigStatus shaula_config_save(const char *path,
   }
   return SHAULA_CONFIG_STATUS_OK;
 }
+
+char **shaula_config_preview_environment_apply(char **environment,
+                                               const ShaulaConfig *config) {
+  g_autofree char *width = g_strdup_printf("%u", config->preview_width);
+  g_autofree char *height = g_strdup_printf("%u", config->preview_height);
+  const struct {
+    const char *name;
+    const char *value;
+  } variables[] = {
+      {"SHAULA_PREVIEW_CLOSE_ON_SAVE",
+       config->close_preview_on_save ? "1" : "0"},
+      {"SHAULA_PREVIEW_WINDOW_WIDTH", width},
+      {"SHAULA_PREVIEW_WINDOW_HEIGHT", height},
+      {"SHAULA_SAVE_FOLDER", config->save_folder},
+      {"SHAULA_FILENAME_TEMPLATE", config->filename_template},
+      {"SHAULA_NOTIFY_SUCCESS", config->notifications_success ? "1" : "0"},
+      {"SHAULA_NOTIFY_ERRORS", config->notifications_errors ? "1" : "0"},
+      {"SHAULA_NOTIFY_THUMBNAILS",
+       config->notifications_thumbnails ? "1" : "0"},
+  };
+  for (gsize i = 0; i < G_N_ELEMENTS(variables); i++)
+    environment = g_environ_setenv(environment, variables[i].name,
+                                   variables[i].value, TRUE);
+  return environment;
+}

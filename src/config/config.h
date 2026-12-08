@@ -67,6 +67,13 @@ gboolean shaula_config_floating_relative_to_valid(const char *value);
 
 gboolean shaula_config_validate(const ShaulaConfig *config);
 
+/*
+ * Sets every config-driven shaula-preview variable on a GStrv environment and
+ * returns it. Both Preview launch paths use this so Settings apply to each.
+ */
+char **shaula_config_preview_environment_apply(char **environment,
+                                               const ShaulaConfig *config);
+
 G_END_DECLS
 
 #endif

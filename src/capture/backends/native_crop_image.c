@@ -90,7 +90,10 @@ int main(int argc, char **argv) {
     return 6;
   }
 
-  gboolean saved = gdk_pixbuf_save(copy, argv[2], "png", &error, NULL);
+  /* Preview waits for this file. Level 2 encodes a large selection in tens of
+   * milliseconds instead of over 600 ms, with a similar file size. */
+  gboolean saved =
+      gdk_pixbuf_save(copy, argv[2], "png", &error, "compression", "2", NULL);
   g_object_unref(copy);
   g_object_unref(source);
   if (!saved) {

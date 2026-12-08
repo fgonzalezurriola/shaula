@@ -63,8 +63,11 @@ static char *render_or_original_png(ShaulaPreviewState *state,
                                     gboolean *is_temp, GError **error) {
   shaula_preview_commit_text_pending(state);
   *is_temp = FALSE;
+  /* The source can also be gone: stale runtime captures are swept after 24 h. */
   if (shaula_preview_state_has_modifications(state) ||
-      !shaula_image_io_path_has_png_extension(state->document.path)) {
+      state->document.path_has_edits ||
+      !shaula_image_io_path_has_png_extension(state->document.path) ||
+      !g_file_test(state->document.path, G_FILE_TEST_IS_REGULAR)) {
     *is_temp = TRUE;
     return shaula_render_composited_png_temp(state, error);
   }
@@ -188,6 +191,8 @@ static void remember_real_save_path(ShaulaPreviewState *state,
   state->document.saved_path = g_strdup(target);
   g_free(state->document.path);
   state->document.path = g_strdup(target);
+  state->document.path_has_edits =
+      shaula_preview_state_has_modifications(state);
 }
 
 void shaula_preview_action_set_tool(ShaulaPreviewState *state,

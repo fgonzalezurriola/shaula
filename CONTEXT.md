@@ -54,6 +54,13 @@ to both and advertises captures with `--no-preview --no-copy --no-save
 - `--no-copy`, `--no-save`, and `--no-notify` override the configured
   after-capture behavior. Captures still enter local history and the
   recent-captures cache.
+- `--output` is made absolute before capture, so JSON and history never hold a
+  relative path. Paths containing `|` or a newline skip history with the
+  `history_unavailable` warning.
+- A failed capture shows a "Could not capture screenshot" notification when
+  `notifications.errors` is on, because shortcut captures have no visible
+  stdout. Cancelled, already-running, usage, `--dry-run`, and `--no-notify` runs
+  stay silent. Copy-only captures without Preview show the copied notification.
 - `--output-name <name>` (fullscreen, focused) passes the output to `grim -o`
   without resolving focus. An unknown output returns
   `ERR_CAPTURE_BACKEND_UNAVAILABLE`.
@@ -89,6 +96,40 @@ that left `previous-area` and the screenshots folder unchanged. Portal behavior
 was checked only through a forced backend, not on GNOME or KDE. The Hyprland and
 no-focus fallback routes were checked with stub `hyprctl` and `grim` binaries,
 not on those compositors.
+
+## Capture latency and overlay targeting
+
+The frozen overlay background is an uncompressed PNG (`grim -l 0`, grim 1.4+),
+and the crop helper and Preview exports save with GDK Pixbuf compression 2. On
+the 1080p development output this cut the background from 249 to 26 ms and a
+1900x1000 crop from 666 to 79 ms. File size depends on content: that crop was 5%
+smaller, and an annotated UI export was 27% larger than Cairo's. Killed captures
+can leave a background behind; the next frozen capture removes it under the
+session lock.
+
+Live and frozen overlays both receive the focused output name. Without one, the
+overlay uses the only monitor, or the monitor its surface mapped to. Live mode
+previously assumed a 1920x1080 output at `0,0`, so it failed on any other layout.
+Old and new binaries were compared in a nested Niri with its output at `1920,0`.
+Frozen capture on a multi-output compositor without a focus probe (river, labwc)
+is still wrong: the background shows every output.
+
+## Preview launch contract
+
+`shaula_config_preview_environment_apply()` sets every config-driven
+`shaula-preview` variable for both `capture` and `preview`. The Zig port had
+dropped the notification toggles, the window size for captures, and
+copy-on-accept. Captures with copy enabled now copy immediately and again on
+Enter, so the clipboard ends with the edited image. A configured
+`save_to_folder` is ignored while Preview opens; an explicit `--save` is not.
+
+Preview tracks `path_has_edits`, so Copy after save and undo exports the visible
+image instead of the saved annotated file. On startup it deletes PNGs older than
+24 hours from the runtime captures directory, and only `shaula-preview-*.png`
+from the shared temporary directory.
+
+Shortcuts, the launcher, and the desktop entry still pass `--save` for
+fullscreen and all-screens, which overrides `save_to_folder = false`.
 
 ## Runtime architecture
 
@@ -377,6 +418,8 @@ workflow replaces those markers only in writable AUR clones before pushing.
 
 `./dev check`, `./dev strict-check`, and `./dev sanitize-check` each run 11 Meson
 tests: 8 `unit` tests in `tests/unit/` and 3 `contract` tests in `scripts/qa/`.
+The capture scripts use private XDG directories; they previously evicted the
+developer's recent captures and replaced `previous-area` on every run.
 `.github/workflows/c-build.yml` runs the 8 `unit` tests plus the self-contained
 `command-compatibility` contract test. The Zig-port micro-unit tests, legacy integration, E2E, and benchmark scripts,
 and `tests/fixtures/` are removed. `scripts/qa/` keeps only scripts run by Meson,

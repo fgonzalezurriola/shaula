@@ -37,6 +37,9 @@ typedef struct {
 typedef struct {
   GdkPixbuf *image;
   char *path;
+  /* path was saved with edits, so its bytes no longer match the unedited image
+   * that undo can return to. */
+  gboolean path_has_edits;
   GPtrArray *annotations;
   ShaulaAnnotationClipboard annotation_clipboard;
   GArray *spotlight_regions;

@@ -41,7 +41,7 @@ static const char *const HELP_LINES[] = {
     "    --copy, --no-copy         Copy the image to the clipboard, or do not\n",
     "    --save, --no-save         Save to the screenshots folder, or do not\n",
     "    --preview, --no-preview   Open Preview and wait for it, or do not\n",
-    "    --no-notify               Do not show the saved notification\n",
+    "    --no-notify               Do not show saved, copied, or error notifications\n",
     "    --dry-run                 Report the region only (area, quick, previous-area)\n",
     "\n",
     "  Defaults for copy, save, and preview come from the user's config.\n",
