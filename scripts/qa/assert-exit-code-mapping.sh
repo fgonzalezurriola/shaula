@@ -28,7 +28,7 @@ assert_exit() {
   fi
 }
 
-assert_exit 2 ./build/shaula
+assert_exit 2 ./build/shaula unsupported-command
 assert_exit 10 env SHAULA_COMPOSITOR=x11 ./build/shaula preflight --json
 assert_exit 11 env -u WAYLAND_DISPLAY SHAULA_COMPOSITOR=niri NIRI_SOCKET=/tmp/niri.sock ./build/shaula preflight --json
 assert_exit 34 env SHAULA_COMPOSITOR=niri NIRI_SOCKET=/tmp/niri.sock WAYLAND_DISPLAY=wayland-1 ./build/shaula capture window --json

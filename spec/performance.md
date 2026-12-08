@@ -24,11 +24,9 @@ All measurements are targetted at p95 latency under normal system load.
 
 ## Validation Gates
 
-Performance budgets are enforced via the following QA scripts:
-- `scripts/qa/benchmark-overlay-first-paint.sh`
-- `scripts/qa/benchmark-capture-completion.sh`
-
-Failure to meet these budgets results in a build/deployment block under the `ERR_PERFORMANCE_GATE_FAILURE` token.
+No automated gate enforces these budgets. Measure them manually on a real Niri
+session when a change touches the capture or overlay hot path. Captures report
+`latency_ms` for backend capture plus PNG validation.
 
 ## Measurement Interpretation
 
