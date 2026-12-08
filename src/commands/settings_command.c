@@ -6,9 +6,11 @@
 
 #include <glib.h>
 
-/* Advertised captures must not open Preview or touch the user's clipboard,
- * screenshots folder, or notifications. `capture_area` still opens a picker. */
-#define AGENT_CAPTURE_FLAGS "--no-preview --no-copy --no-save --no-notify"
+/* Advertised captures must never wait for a person or leave desktop state
+ * behind. `capture_area` is the exception: it opens a picker, which --headless
+ * rejects with ERR_CLI_USAGE, so it lists the individual opt-outs instead. */
+#define AGENT_CAPTURE_FLAGS "--headless"
+#define PICKER_CAPTURE_FLAGS "--no-preview --no-copy --no-save --no-notify"
 
 int shaula_settings_command_run(int argc, char **argv) {
   if (argc == 3 && g_str_equal(argv[2], "--json")) {
@@ -37,7 +39,7 @@ int shaula_settings_command_run(int argc, char **argv) {
         "\",\"capture_all_outputs\":\"shaula capture all-screens --json "
         AGENT_CAPTURE_FLAGS
         "\",\"capture_area\":\"shaula capture area --json "
-        AGENT_CAPTURE_FLAGS "\","
+        PICKER_CAPTURE_FLAGS "\","
         "\"open_settings_ui\":\"shaula settings\"},\"json_contract\":{"
         "\"success_path\":\".result\",\"error_code_path\":\".error.code\","
         "\"warnings_path\":\".warnings\",\"capture_path\":\".result.path "

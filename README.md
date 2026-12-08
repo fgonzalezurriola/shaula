@@ -114,8 +114,8 @@ shaula settings
 ```bash
 shaula capture quick --json
 shaula capture area --json
-shaula capture fullscreen --json --save
-shaula capture all-screens --json --save
+shaula capture fullscreen --json
+shaula capture all-screens --json
 shaula settings --json
 shaula shortcuts status --json
 shaula explore --json --brief
@@ -124,16 +124,22 @@ shaula explore --json --brief
 `shaula --help` lists every command and capture flag, and `shaula --version`
 prints the installed version.
 
-Scripts and AI agents can capture without opening windows, replacing the
-clipboard, saving to the screenshots folder, or showing a notification:
+Scripts and AI agents should capture with `--headless`:
 
 ```bash
-shaula capture fullscreen --json --no-preview --no-copy --no-save --no-notify --output /tmp/screen.png
+shaula capture fullscreen --json --headless --output /tmp/screen.png
 ```
+
+It opens no windows, shows no notification, and leaves the clipboard,
+screenshots folder, capture history, and recent-captures cache alone. Add
+`--copy` or `--save` to opt back in. `--headless` never waits for a person:
+`--preview`, or area and quick capture without `--geometry`, returns
+`ERR_CLI_USAGE`, and the portal route returns `ERR_CAPTURE_MODE_UNSUPPORTED`
+because the desktop may show a prompt.
 
 Add `--output-name <OUTPUT>` to capture one monitor, or use
 `capture area --geometry "X,Y WxH"` to capture a region without the overlay.
-Both need the native Niri/wlroots route. Install the agent skill with:
+These options need the native Niri/wlroots route. Install the agent skill with:
 
 ```bash
 mkdir -p ~/.agents/skills/shaula && shaula --skills > ~/.agents/skills/shaula/SKILL.md

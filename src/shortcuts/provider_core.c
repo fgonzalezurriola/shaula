@@ -46,7 +46,6 @@ char **shaula_shortcut_action_argv(const char *shaula_binary,
   if (shaula_binary == NULL || shaula_binary[0] == '\0')
     return NULL;
   const char *mode = NULL;
-  gboolean save = FALSE;
   switch (action) {
   case SHAULA_SHORTCUT_ACTION_QUICK:
     mode = "quick";
@@ -56,23 +55,19 @@ char **shaula_shortcut_action_argv(const char *shaula_binary,
     break;
   case SHAULA_SHORTCUT_ACTION_FULLSCREEN:
     mode = "fullscreen";
-    save = TRUE;
     break;
   case SHAULA_SHORTCUT_ACTION_ALL_SCREENS:
     mode = "all-screens";
-    save = TRUE;
     break;
   default:
     return NULL;
   }
 
-  char **argv = g_new0(char *, save ? 7U : 6U);
+  char **argv = g_new0(char *, 5U);
   argv[0] = g_strdup(shaula_binary);
   argv[1] = g_strdup("capture");
   argv[2] = g_strdup(mode);
   argv[3] = g_strdup("--json");
-  if (save)
-    argv[4] = g_strdup("--save");
   return argv;
 }
 

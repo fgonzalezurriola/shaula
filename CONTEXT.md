@@ -48,11 +48,17 @@ the desktop entry continues to use `launch`.
 return `ERR_CLI_USAGE`. The version is compiled from the Meson project version
 through `SHAULA_VERSION`. `--skills` prints an installable `SKILL.md`; update it
 and the help text whenever capture flags change. `shaula settings --json` links
-to both and advertises captures with `--no-preview --no-copy --no-save
---no-notify`.
+to both and advertises captures with `--headless`, except `capture_area`, which
+opens a picker and lists the four `--no-*` flags.
 
+- `--headless` is the agent and script flag. It disables Preview, copy, save, and
+  notifications regardless of config or flag order, and skips history and the
+  recent-captures cache without a warning or `partial`. Explicit `--copy` and
+  `--save` still apply. `--preview`, or area and quick without `--geometry` or
+  `--dry-run`, returns `ERR_CLI_USAGE` before the session lock. The portal
+  backend returns `ERR_CAPTURE_MODE_UNSUPPORTED` because it can prompt.
 - `--no-copy`, `--no-save`, and `--no-notify` override the configured
-  after-capture behavior. Captures still enter local history and the
+  after-capture behavior. Those captures still enter local history and the
   recent-captures cache.
 - `--output` is made absolute before capture, so JSON and history never hold a
   relative path. Paths containing `|` or a newline skip history with the
@@ -128,8 +134,18 @@ image instead of the saved annotated file. On startup it deletes PNGs older than
 24 hours from the runtime captures directory, and only `shaula-preview-*.png`
 from the shared temporary directory.
 
-Shortcuts, the launcher, and the desktop entry still pass `--save` for
-fullscreen and all-screens, which overrides `save_to_folder = false`.
+Shortcuts, the launcher, and the desktop entry no longer pass `--save`, so
+`config.toml` decides whether fullscreen and all-screens captures are saved. A
+Niri keybinding block installed earlier keeps `--save` until shortcuts are
+applied again.
+
+## Capture session lock
+
+`capture.lock` is held with `flock()` until just before Preview. The kernel
+releases it when the process dies, so stale locks cannot exist. The empty file
+stays in place by design. v0.1.10 and older read that file as a malformed PID
+lock and return `ERR_CAPTURE_IN_PROGRESS` until it is deleted or the session
+ends, so do not mix old and new binaries in one session.
 
 ## Runtime architecture
 

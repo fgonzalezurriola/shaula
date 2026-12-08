@@ -9,7 +9,7 @@
 #include <string.h>
 
 struct ShaulaCaptureStateSession {
-  char *path;
+  int lock_fd;
 };
 
 static ShaulaCaptureStateStatus map_path_status(ShaulaRuntimePathStatus status) {
@@ -21,38 +21,6 @@ static ShaulaCaptureStateStatus map_path_status(ShaulaRuntimePathStatus status) 
   case SHAULA_RUNTIME_PATH_STATUS_OUT_OF_MEMORY:
     return SHAULA_CAPTURE_STATE_STATUS_OUT_OF_MEMORY;
   case SHAULA_RUNTIME_PATH_STATUS_FILESYSTEM_ERROR:
-  default:
-    return SHAULA_CAPTURE_STATE_STATUS_FILESYSTEM_ERROR;
-  }
-}
-
-static ShaulaCaptureStateStatus
-map_session_status(ShaulaCaptureSessionStatus status) {
-  switch (status) {
-  case SHAULA_CAPTURE_SESSION_STATUS_OK:
-    return SHAULA_CAPTURE_STATE_STATUS_OK;
-  case SHAULA_CAPTURE_SESSION_STATUS_BUSY:
-    return SHAULA_CAPTURE_STATE_STATUS_BUSY;
-  case SHAULA_CAPTURE_SESSION_STATUS_INVALID_ARGUMENT:
-    return SHAULA_CAPTURE_STATE_STATUS_INVALID_ARGUMENT;
-  case SHAULA_CAPTURE_SESSION_STATUS_OUT_OF_MEMORY:
-    return SHAULA_CAPTURE_STATE_STATUS_OUT_OF_MEMORY;
-  case SHAULA_CAPTURE_SESSION_STATUS_FILESYSTEM_ERROR:
-  default:
-    return SHAULA_CAPTURE_STATE_STATUS_FILESYSTEM_ERROR;
-  }
-}
-
-static ShaulaCaptureStateStatus
-map_previous_status(ShaulaPreviousAreaStatus status) {
-  switch (status) {
-  case SHAULA_PREVIOUS_AREA_STATUS_OK:
-    return SHAULA_CAPTURE_STATE_STATUS_OK;
-  case SHAULA_PREVIOUS_AREA_STATUS_INVALID_ARGUMENT:
-    return SHAULA_CAPTURE_STATE_STATUS_INVALID_ARGUMENT;
-  case SHAULA_PREVIOUS_AREA_STATUS_OUT_OF_MEMORY:
-    return SHAULA_CAPTURE_STATE_STATUS_OUT_OF_MEMORY;
-  case SHAULA_PREVIOUS_AREA_STATUS_FILESYSTEM_ERROR:
   default:
     return SHAULA_CAPTURE_STATE_STATUS_FILESYSTEM_ERROR;
   }
@@ -94,19 +62,19 @@ shaula_capture_state_session_acquire(ShaulaCaptureStateSession **out_session) {
   if (status != SHAULA_CAPTURE_STATE_STATUS_OK) {
     return status;
   }
-  status = map_session_status(shaula_capture_session_lock_acquire(
-      (ShaulaCaptureSessionSpan){.data = path, .length = strlen(path)}));
-  if (status != SHAULA_CAPTURE_STATE_STATUS_OK) {
-    return status;
+  int lock_fd = -1;
+  switch (shaula_capture_session_lock_acquire(path, &lock_fd)) {
+  case SHAULA_CAPTURE_SESSION_STATUS_OK:
+    break;
+  case SHAULA_CAPTURE_SESSION_STATUS_BUSY:
+    return SHAULA_CAPTURE_STATE_STATUS_BUSY;
+  case SHAULA_CAPTURE_SESSION_STATUS_FILESYSTEM_ERROR:
+  default:
+    return SHAULA_CAPTURE_STATE_STATUS_FILESYSTEM_ERROR;
   }
 
-  session = g_try_new0(ShaulaCaptureStateSession, 1);
-  if (session == NULL) {
-    shaula_capture_session_lock_release(
-        (ShaulaCaptureSessionSpan){.data = path, .length = strlen(path)});
-    return SHAULA_CAPTURE_STATE_STATUS_OUT_OF_MEMORY;
-  }
-  session->path = g_steal_pointer(&path);
+  session = g_new0(ShaulaCaptureStateSession, 1);
+  session->lock_fd = lock_fd;
   *out_session = session;
   return SHAULA_CAPTURE_STATE_STATUS_OK;
 }
@@ -115,11 +83,7 @@ void shaula_capture_state_session_release(ShaulaCaptureStateSession *session) {
   if (session == NULL) {
     return;
   }
-  if (session->path != NULL) {
-    shaula_capture_session_lock_release((ShaulaCaptureSessionSpan){
-        .data = session->path, .length = strlen(session->path)});
-  }
-  g_free(session->path);
+  shaula_capture_session_lock_release(session->lock_fd);
   g_free(session);
 }
 
@@ -175,7 +139,6 @@ ShaulaCaptureStateStatus
 shaula_capture_state_previous_load(int32_t *out_present,
                                    ShaulaCaptureStateGeometry *out_geometry) {
   g_autofree char *path = NULL;
-  ShaulaPreviousAreaGeometry geometry = {0};
   ShaulaCaptureStateStatus status;
 
   if (out_present == NULL || out_geometry == NULL) {
@@ -188,18 +151,8 @@ shaula_capture_state_previous_load(int32_t *out_present,
   if (status != SHAULA_CAPTURE_STATE_STATUS_OK) {
     return status;
   }
-  status = map_previous_status(shaula_previous_area_load(
-      (ShaulaPreviousAreaSpan){.data = path, .length = strlen(path)},
-      out_present, &geometry));
-  if (status == SHAULA_CAPTURE_STATE_STATUS_OK && *out_present != 0) {
-    *out_geometry = (ShaulaCaptureStateGeometry){
-        .x = geometry.x,
-        .y = geometry.y,
-        .width = geometry.width,
-        .height = geometry.height,
-    };
-  }
-  return status;
+  *out_present = shaula_previous_area_load(path, out_geometry) ? 1 : 0;
+  return SHAULA_CAPTURE_STATE_STATUS_OK;
 }
 
 ShaulaCaptureStateStatus
@@ -211,12 +164,7 @@ shaula_capture_state_previous_store(ShaulaCaptureStateGeometry geometry) {
   if (status != SHAULA_CAPTURE_STATE_STATUS_OK) {
     return status;
   }
-  return map_previous_status(shaula_previous_area_store(
-      (ShaulaPreviousAreaSpan){.data = path, .length = strlen(path)},
-      (ShaulaPreviousAreaGeometry){
-          .x = geometry.x,
-          .y = geometry.y,
-          .width = geometry.width,
-          .height = geometry.height,
-      }));
+  return shaula_previous_area_store(path, geometry)
+             ? SHAULA_CAPTURE_STATE_STATUS_OK
+             : SHAULA_CAPTURE_STATE_STATUS_FILESYSTEM_ERROR;
 }

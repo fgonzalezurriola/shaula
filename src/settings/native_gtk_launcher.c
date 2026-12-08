@@ -20,14 +20,15 @@ typedef struct {
 
 static LauncherState state;
 
+/* No after-capture flags: config.toml decides copy, save, and Preview. */
 static const char *const QUICK_ARGUMENTS[] = {"capture", "quick", "--json",
                                               NULL};
 static const char *const AREA_ARGUMENTS[] = {"capture", "area", "--json",
                                              NULL};
 static const char *const FULLSCREEN_ARGUMENTS[] = {
-    "capture", "fullscreen", "--json", "--save", NULL};
+    "capture", "fullscreen", "--json", NULL};
 static const char *const ALL_SCREENS_ARGUMENTS[] = {
-    "capture", "all-screens", "--json", "--save", NULL};
+    "capture", "all-screens", "--json", NULL};
 static const char *const SETTINGS_ARGUMENTS[] = {"settings", NULL};
 static const char *const DIRECTORY_ARGUMENTS[] = {
     "directory", "screenshots", "--open", NULL};

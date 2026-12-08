@@ -57,9 +57,12 @@ typedef struct {
   const char *mode;
   gboolean json;
   gboolean copy;
+  gboolean copy_explicit;
   gboolean save;
   gboolean save_explicit;
   gboolean preview;
+  gboolean preview_explicit;
+  gboolean headless;
   gboolean dry_run;
   gboolean simulate_cancel;
   gboolean no_notify;
@@ -261,19 +264,21 @@ static gboolean parse_options(int argc, char **argv, const ShaulaConfig *config,
     if (g_str_equal(argv[i], "--json"))
       options->json = TRUE;
     else if (g_str_equal(argv[i], "--copy"))
-      options->copy = TRUE;
+      options->copy = options->copy_explicit = TRUE;
     else if (g_str_equal(argv[i], "--no-copy"))
-      options->copy = FALSE;
+      options->copy = options->copy_explicit = FALSE;
     else if (g_str_equal(argv[i], "--save"))
       options->save = options->save_explicit = TRUE;
     else if (g_str_equal(argv[i], "--no-save"))
       options->save = options->save_explicit = FALSE;
+    else if (g_str_equal(argv[i], "--headless"))
+      options->headless = TRUE;
     else if (g_str_equal(argv[i], "--no-notify"))
       options->no_notify = TRUE;
     else if (g_str_equal(argv[i], "--preview"))
-      options->preview = TRUE;
+      options->preview = options->preview_explicit = TRUE;
     else if (g_str_equal(argv[i], "--no-preview"))
-      options->preview = FALSE;
+      options->preview = options->preview_explicit = FALSE;
     else if (g_str_equal(argv[i], "--dry-run"))
       options->dry_run = TRUE;
     else if (g_str_equal(argv[i], "--simulate-cancel"))
@@ -300,6 +305,15 @@ static gboolean parse_options(int argc, char **argv, const ShaulaConfig *config,
   if (!g_str_equal(options->region_mode, "live") &&
       !g_str_equal(options->region_mode, "frozen"))
     return FALSE;
+  /* Applied after the loop so flag order never matters: only an explicit
+   * --copy or --save survives, and configured defaults never do. The caller
+   * rejects --preview with ERR_CLI_USAGE. */
+  if (options->headless) {
+    options->copy = options->copy_explicit;
+    options->save = options->save_explicit;
+    options->preview = FALSE;
+    options->no_notify = TRUE;
+  }
   if (options->dry_run)
     options->preview = FALSE;
   /* Configured folder saves belong to the direct path. With Preview open, its
@@ -785,6 +799,17 @@ int shaula_capture_command_run(int argc, char **argv) {
                          "--geometry requires area or quick mode and a value "
                          "like \"X,Y WxH\"",
                          "{\"flag\":\"--geometry\"}");
+  /* --headless must never wait for a person, so these fail before the session
+   * lock, the overlay, or Preview are touched. */
+  if (options.headless && options.preview_explicit)
+    return capture_error(command, "ERR_CLI_USAGE",
+                         "--headless cannot be combined with --preview",
+                         "{\"flag\":\"--headless\"}");
+  if (options.headless && area_mode && !explicit_geometry && !options.dry_run)
+    return capture_error(
+        command, "ERR_CLI_USAGE",
+        "--headless requires --geometry for area or quick capture",
+        "{\"flag\":\"--headless\"}");
 
   ShaulaCapabilitiesEnvironment environment = capabilities_environment();
   ShaulaRuntimeDecision runtime = {0};
@@ -802,6 +827,12 @@ int shaula_capture_command_run(int argc, char **argv) {
         "{\"required\":\"grim on a compatible compositor or a Screenshot portal\"}");
   const gboolean portal_backend =
       shaula_capabilities_uses_portal_backend(runtime) == 1;
+  /* Any portal request may open a permission prompt or picker. */
+  if (portal_backend && options.headless)
+    return capture_error(
+        command, "ERR_CAPTURE_MODE_UNSUPPORTED",
+        "--headless is unavailable for portal capture",
+        "{\"backend\":\"portal-screenshot\",\"flag\":\"--headless\"}");
   /* The Screenshot portal cannot target an output or region. Failing here keeps
    * automation from silently receiving a different capture or a picker. */
   if (portal_backend && options.output_name != NULL)
@@ -971,9 +1002,13 @@ int shaula_capture_command_run(int argc, char **argv) {
       frozen.path != NULL ? g_strdup("frozen-source")
                           : g_strndup(backend_span.data, backend_span.length);
   g_autofree char *capture_timestamp = json_timestamp();
-  gboolean history_ok = append_history(output, width, height, backend,
-                                       capture_timestamp);
-  gboolean recent_ok = shaula_recent_captures_register(output, NULL);
+  /* Headless captures skip both stores by design, so neither counts as a
+   * partial result or adds a warning. */
+  gboolean history_ok =
+      options.headless ||
+      append_history(output, width, height, backend, capture_timestamp);
+  gboolean recent_ok =
+      options.headless || shaula_recent_captures_register(output, NULL);
 
   g_clear_pointer(&session, shaula_capture_state_session_release);
 

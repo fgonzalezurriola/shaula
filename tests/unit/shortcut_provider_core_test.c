@@ -25,8 +25,8 @@ static void test_action_mapping(void) {
   g_auto(GStrv) fullscreen = shaula_shortcut_action_argv(
       "/usr/bin/shaula", SHAULA_SHORTCUT_ACTION_FULLSCREEN);
   g_assert_cmpstr(fullscreen[2], ==, "fullscreen");
-  g_assert_cmpstr(fullscreen[4], ==, "--save");
-  g_assert_null(fullscreen[5]);
+  g_assert_cmpstr(fullscreen[3], ==, "--json");
+  g_assert_null(fullscreen[4]);
 }
 
 static void test_duplicate_capture_gate(void) {

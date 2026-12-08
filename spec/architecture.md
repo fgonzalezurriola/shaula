@@ -41,12 +41,12 @@ All commands below require `--json` for contract-compliant automation.
 
 #### Capture family
 
-- `shaula capture quick --json [--copy] [--save] [--preview|--no-preview] [--output <path>] [--dry-run]`
-- `shaula capture area --json [--copy] [--save] [--preview|--no-preview] [--output <path>] [--dry-run]`
-- `shaula capture fullscreen --json [--copy] [--save] [--preview|--no-preview] [--output <path>]`
-- `shaula capture all-screens --json [--copy] [--save] [--preview|--no-preview] [--output <path>]`
-- `shaula capture window --json [--copy] [--save] [--preview|--no-preview] [--output <path>] [--window-id <id>]`
-- `shaula capture previous-area --json [--copy] [--save] [--preview|--no-preview] [--output <path>]`
+- `shaula capture quick --json [--headless] [--copy] [--save] [--preview|--no-preview] [--output <path>] [--dry-run]`
+- `shaula capture area --json [--headless] [--copy] [--save] [--preview|--no-preview] [--output <path>] [--dry-run]`
+- `shaula capture fullscreen --json [--headless] [--copy] [--save] [--preview|--no-preview] [--output <path>]`
+- `shaula capture all-screens --json [--headless] [--copy] [--save] [--preview|--no-preview] [--output <path>]`
+- `shaula capture window --json [--headless] [--copy] [--save] [--preview|--no-preview] [--output <path>] [--window-id <id>]`
+- `shaula capture previous-area --json [--headless] [--copy] [--save] [--preview|--no-preview] [--output <path>]`
 
 #### Preview family
 
@@ -64,11 +64,13 @@ Preview defaults:
 - `capture quick` and `capture area` launch post-capture preview by default.
 - `capture fullscreen`, `capture all-screens`, `capture window`, and `capture previous-area` do not launch preview unless `--preview` is supplied.
 - `--no-preview` disables preview explicitly. `--dry-run` never launches preview.
+- `--headless` never launches preview; combined with `--preview` it returns `ERR_CLI_USAGE`.
 
 Copy defaults:
 
 - `capture quick`, `capture area`, `capture fullscreen`, and `capture all-screens` copy to the clipboard by default.
 - `capture window` and `capture previous-area` copy only when `--copy` is supplied.
+- `--headless` captures copy or save only when `--copy` or `--save` is supplied.
 
 #### Capabilities family
 
@@ -285,6 +287,8 @@ Shaula v1 uses direct CLI orchestration with bounded helpers and strict hot-path
 - Invalid or non-writable explicit/default destinations resolve to deterministic
   `ERR_OUTPUT_PATH_INVALID`; copy-only runtime artifacts must not be reported as
   saved screenshots.
+- `--headless` captures skip history and the recent-captures cache without a
+  warning or partial result.
 - History retention is Top-N 20 entries, newest-first, with deterministic trimming on write.
 - `history show --id latest` resolves to the first retained entry and remains contract-stable.
 
@@ -758,10 +762,11 @@ focused output. It must not probe compositor/backend state again.
 - The filenames `capture.lock` and `previous-area.v1`, and the `captures` and
   `overlay` directory names, are private to the runtime module. Capture
   orchestration does not construct or retain them.
-- Session acquisition creates the runtime parent, records the current PID,
-  rejects a live owner, removes a provably stale owner once, and returns a typed
-  busy outcome. Session release is idempotent and remains explicit before
-  Preview on the successful capture path.
+- Session acquisition creates the runtime parent and takes a non-blocking
+  exclusive `flock()` on `capture.lock`, returning a typed busy outcome while
+  another process holds it. Release closes the descriptor without unlinking the
+  file and remains explicit before Preview on the successful capture path. The
+  kernel releases the lock when its owner dies.
 - Previous-area reads fail closed: missing, unreadable, empty, malformed, or
   overflowing state returns success with no geometry. The private store retains
   the deterministic `x|y|width|height\n` format and nonzero-dimension validation.

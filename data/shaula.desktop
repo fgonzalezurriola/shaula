@@ -21,11 +21,11 @@ Exec=shaula capture area --json
 
 [Desktop Action CaptureFullscreen]
 Name=Capture Fullscreen
-Exec=shaula capture fullscreen --json --save
+Exec=shaula capture fullscreen --json
 
 [Desktop Action CaptureAllScreens]
 Name=Capture All Screens
-Exec=shaula capture all-screens --json --save
+Exec=shaula capture all-screens --json
 
 [Desktop Action Settings]
 Name=Settings
