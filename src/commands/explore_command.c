@@ -60,7 +60,8 @@ int shaula_explore_command_run(int argc, char **argv) {
   ShaulaExploreInventory inventory;
   shaula_explore_inventory_init(&inventory);
   gboolean built = shaula_explore_inventory_build(
-      kind, label, focused_name, brief, &inventory);
+      kind, label, environment.compositor.wayland_display, focused_name, brief,
+      &inventory);
   shaula_focused_output_result_clear(&focused);
   if (!built) {
     shaula_explore_inventory_clear(&inventory);
@@ -69,10 +70,13 @@ int shaula_explore_command_run(int argc, char **argv) {
         "desktop inventory response could not be built", "{}");
   }
 
-  int status = shaula_command_write_success(
-      "explore", inventory.result_json,
-      inventory.inventory_available ? "[]"
-                                    : "[\"explore_inventory_unavailable\"]");
+  const char *warnings = "[]";
+  if (!inventory.outputs_available)
+    warnings = "[\"explore_inventory_unavailable\"]";
+  else if (!brief && !inventory.windows_available)
+    warnings = "[\"explore_windows_unavailable\"]";
+  int status =
+      shaula_command_write_success("explore", inventory.result_json, warnings);
   shaula_explore_inventory_clear(&inventory);
   return status;
 }

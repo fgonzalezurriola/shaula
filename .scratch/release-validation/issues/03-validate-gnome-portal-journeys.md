@@ -22,3 +22,11 @@ preference rebinding, persistence, and actionable failure behavior.
 ## Blocked by
 
 None - can start immediately.
+
+## Comments
+
+2026-12-08: headless GNOME Shell 51, presented as `ubuntu:GNOME`, with portal
+screenshot permission granted by script. Fullscreen, all-screens, area, and
+clipboard passed. Shortcut approval and a real Ctrl+Shift+3 capture passed.
+Pending on a real desktop: the permission dialog, rebinding, and persistence
+across restart.

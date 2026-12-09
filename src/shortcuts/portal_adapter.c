@@ -368,7 +368,8 @@ shaula_shortcut_portal_enable(const ShaulaShortcutOptions *options,
     if (status->provider_running &&
         portal_state_is_terminal(status->state))
       return queried;
-    if (g_subprocess_get_if_exited(process))
+    /* GLib clears the identifier once the process has been reaped. */
+    if (g_subprocess_get_identifier(process) == NULL)
       break;
   }
   queried = shaula_shortcut_portal_query(status, error_text);

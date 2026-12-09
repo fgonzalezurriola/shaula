@@ -19,7 +19,11 @@ static const int ASPECT_HEIGHTS[ASPECT_COUNT] = {0,  1,  9, 3, 2,
 
 void shaula_overlay_ui_install_css(void) {
   GtkCssProvider *provider = gtk_css_provider_new();
-  const char *css = ".shaula-overlay-window, .shaula-overlay-area {"
+  /* Only libadwaita and custom themes define accent colors. Plain GTK needs a
+   * value or the Capture label is unreadable; the user's gtk.css still wins. */
+  const char *css = "@define-color accent_bg_color @theme_selected_bg_color;"
+                    "@define-color accent_fg_color @theme_selected_fg_color;"
+                    ".shaula-overlay-window, .shaula-overlay-area {"
                     "  background: transparent;"
                     "  background-color: transparent;"
                     "}"

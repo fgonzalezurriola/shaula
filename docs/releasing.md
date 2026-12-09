@@ -184,8 +184,8 @@ continues to use asynchronous GTK/GDK reads.
 
 Runtime capability selection advertises only verified prerequisites:
 
-- `grim-wlroots` requires a resolvable `grim` executable on Niri or a compatible
-  wlroots compositor;
+- `grim-wlroots` requires a resolvable `grim` executable and a compositor that
+  offers layer-shell and output capture (ADR-0003);
 - `portal-screenshot` requires a verified
   `org.freedesktop.portal.Screenshot` interface;
 - otherwise preflight and installation fail with a deterministic unavailable

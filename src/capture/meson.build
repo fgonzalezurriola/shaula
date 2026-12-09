@@ -46,6 +46,7 @@ shaula_capture_command_dep = declare_dependency(
 executable(
   'shaula-portal-screenshot',
   'backends/native_portal_screenshot.c',
+  include_directories: include_directories('..'),
   dependencies: gio_dep,
   c_args: shaula_existing_helper_warning_args,
   install: true,

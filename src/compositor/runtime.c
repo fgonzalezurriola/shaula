@@ -143,10 +143,35 @@ shaula_compositor_classify(ShaulaEnvSpan label,
   return SHAULA_COMPOSITOR_STATUS_OK;
 }
 
+/*
+ * XDG_CURRENT_DESKTOP lists names from most to least specific, and distributions
+ * put their own first ("ubuntu:GNOME", "LXQt:labwc:wlroots"). The first name
+ * Shaula knows wins; otherwise the first name labels an unknown desktop.
+ */
+static ShaulaEnvSpan desktop_label(ShaulaEnvSpan desktops,
+                                   ShaulaEnvSpan first) {
+  const ShaulaEnvSpan niri =
+      literal_span(niri_token, sizeof(niri_token) - 1U);
+  ShaulaEnvSpan token = first;
+
+  for (;;) {
+    const char *end = token.data + token.length;
+    if (span_equals_ascii_ignore_case(token, niri) || is_wayland_token(token)) {
+      return token;
+    }
+    if (shaula_env_first_desktop_token(
+            literal_span(end, (size_t)(desktops.data + desktops.length - end)),
+            &token) != SHAULA_ENV_STATUS_VALID) {
+      return first;
+    }
+  }
+}
+
 ShaulaCompositorStatus
 shaula_compositor_detect(const ShaulaCompositorEnvironment *environment,
                           ShaulaCompositorDetection *out) {
   ShaulaEnvSpan value = {NULL, 0U};
+  ShaulaEnvSpan first = {NULL, 0U};
 
   detection_reset(out);
   if (environment == NULL || out == NULL) {
@@ -166,9 +191,9 @@ shaula_compositor_detect(const ShaulaCompositorEnvironment *environment,
 
   if (shaula_env_value_slice(environment->xdg_current_desktop, &value) ==
           SHAULA_ENV_STATUS_VALID &&
-      shaula_env_first_desktop_token(value, &value) ==
+      shaula_env_first_desktop_token(value, &first) ==
           SHAULA_ENV_STATUS_VALID) {
-    return shaula_compositor_classify(value, out);
+    return shaula_compositor_classify(desktop_label(value, first), out);
   }
 
   if (shaula_env_value_trimmed(environment->xdg_session_desktop, &value) ==

@@ -123,6 +123,13 @@ Released with a scriptable CLI for agents (`--skills`, `--headless`), faster
 frozen capture and cropping, and Preview, overlay, and notification fixes. See
 `docs/release-v0.1.11.md`. GNOME and KDE portal journeys remain unvalidated.
 
+## Released: v0.1.12
+
+Released so Shaula starts on any Wayland desktop with a capture route, choosing
+between `grim` and the Screenshot portal from the compositor's protocols. See
+`docs/release-v0.1.12.md`. Full GNOME and KDE desktop journeys remain
+unvalidated.
+
 ## Current non-goals
 
 - exposing placeholders for unfinished features;

@@ -1,5 +1,6 @@
 #include "capabilities/runtime.h"
 
+#include "compositor/wayland_session.h"
 #include "core/capture_mode.h"
 #include "runtime/helper_resolution.h"
 #include "runtime/process_exec.h"
@@ -83,8 +84,10 @@ static ShaulaCaptureModes capture_modes_for(ShaulaBackendKind backend,
     capture.fullscreen = 1;
     capture.all_screens = 1;
   } else if (backend == SHAULA_BACKEND_KIND_PORTAL_SCREENSHOT) {
+    /* A noninteractive portal screenshot already contains every output. */
     capture.area = 1;
     capture.fullscreen = 1;
+    capture.all_screens = 1;
   }
   return capture;
 }
@@ -212,8 +215,60 @@ static ShaulaBackendKind backend_override(const char *value) {
   return SHAULA_BACKEND_KIND_INVALID;
 }
 
+/*
+ * grim before 1.5 cannot use ext-image-copy-capture and has no version flag, so
+ * compositors that offer nothing else (COSMIC) are verified with a real
+ * one-pixel capture.
+ */
+static int grim_captures_pixel(const ShaulaWaylandSession *session) {
+  g_autofree char *grim = shaula_executable_find_grim();
+  if (grim == NULL || session->outputs->len == 0U)
+    return 0;
+  const ShaulaWaylandOutput *output = g_ptr_array_index(session->outputs, 0);
+  g_autofree char *geometry =
+      g_strdup_printf("%d,%d 1x1", output->x, output->y);
+  const char *argv[] = {grim, "-g", geometry, "-t", "ppm", "/dev/null", NULL};
+  int exit_code = 1;
+  return shaula_process_run_sync(argv, NULL, NULL, NULL, &exit_code) ==
+                     SHAULA_PROCESS_STATUS_OK &&
+                 exit_code == 0
+             ? 1
+             : 0;
+}
+
+/*
+ * Reports whether grim and the layer-shell overlay both work here. The
+ * compositor's own protocol list decides; its name only matters when
+ * SHAULA_COMPOSITOR forces one or no compositor answers. A compositor that
+ * answers is a Wayland session whatever its name is.
+ */
+static int32_t native_route_supported(
+    const ShaulaCapabilitiesEnvironment *environment, int32_t grim_present,
+    ShaulaCompositorDetection *compositor, int32_t *answered) {
+  ShaulaEnvSpan forced = {NULL, 0U};
+  g_auto(ShaulaWaylandSession) session = {0};
+
+  *answered = 0;
+  if (shaula_env_value_trimmed(environment->compositor.shaula_compositor,
+                               &forced) == SHAULA_ENV_STATUS_VALID ||
+      !shaula_wayland_session_probe(environment->compositor.wayland_display,
+                                    &session))
+    return shaula_compositor_overlay_supported(*compositor);
+
+  *answered = 1;
+  if (compositor->kind == SHAULA_COMPOSITOR_KIND_UNSUPPORTED)
+    compositor->kind = SHAULA_COMPOSITOR_KIND_WAYLAND;
+  if (!session.layer_shell)
+    return 0;
+  if (session.wlr_screencopy)
+    return 1;
+  return session.ext_image_copy && grim_present != 0
+             ? grim_captures_pixel(&session)
+             : 0;
+}
+
 static int should_probe_portal(const ShaulaCapabilitiesEnvironment *environment,
-                               ShaulaCompositorDetection compositor,
+                               int32_t native_supported,
                                int32_t grim_present) {
   const ShaulaBackendKind override = backend_override(environment->capture_backend);
   if (override == SHAULA_BACKEND_KIND_STUB)
@@ -221,17 +276,12 @@ static int should_probe_portal(const ShaulaCapabilitiesEnvironment *environment,
   if (override == SHAULA_BACKEND_KIND_PORTAL_SCREENSHOT ||
       force_portal(environment->capture_force_portal) != 0)
     return 1;
-  if ((compositor.kind == SHAULA_COMPOSITOR_KIND_NIRI ||
-       shaula_compositor_is_wlroots(compositor) > 0) &&
-      grim_present != 0)
-    return 0;
-  return 1;
+  return native_supported == 0 || grim_present == 0 ? 1 : 0;
 }
 
 static ShaulaBackendKind resolve_backend(
-    const ShaulaCapabilitiesEnvironment *environment,
-    ShaulaCompositorDetection compositor, int32_t grim_present,
-    int32_t portal_available) {
+    const ShaulaCapabilitiesEnvironment *environment, int32_t wayland_session,
+    int32_t native_supported, int32_t grim_present, int32_t portal_available) {
   const ShaulaBackendKind override = backend_override(environment->capture_backend);
   if (override == SHAULA_BACKEND_KIND_STUB)
     return override;
@@ -243,16 +293,9 @@ static ShaulaBackendKind resolve_backend(
     return portal_available != 0 ? SHAULA_BACKEND_KIND_PORTAL_SCREENSHOT
                                  : SHAULA_BACKEND_KIND_NONE;
 
-  if (compositor.kind == SHAULA_COMPOSITOR_KIND_NIRI ||
-      shaula_compositor_is_wlroots(compositor) > 0) {
-    if (grim_present != 0)
-      return SHAULA_BACKEND_KIND_GRIM_WLROOTS;
-    if (portal_available != 0)
-      return SHAULA_BACKEND_KIND_PORTAL_SCREENSHOT;
-    return SHAULA_BACKEND_KIND_NONE;
-  }
-  if (compositor.kind == SHAULA_COMPOSITOR_KIND_WAYLAND &&
-      portal_available != 0)
+  if (native_supported != 0 && grim_present != 0)
+    return SHAULA_BACKEND_KIND_GRIM_WLROOTS;
+  if (wayland_session != 0 && portal_available != 0)
     return SHAULA_BACKEND_KIND_PORTAL_SCREENSHOT;
   return SHAULA_BACKEND_KIND_NONE;
 }
@@ -264,6 +307,7 @@ shaula_capabilities_resolve(const ShaulaCapabilitiesEnvironment *environment,
   int32_t supported;
   int32_t overlay_supported;
   int32_t grim_present;
+  int32_t answered = 0;
 
   decision_reset(out);
   if (environment == NULL || out == NULL)
@@ -273,12 +317,14 @@ shaula_capabilities_resolve(const ShaulaCapabilitiesEnvironment *environment,
     return SHAULA_CAPABILITIES_STATUS_INVALID_ARGUMENT;
 
   grim_present = grim_available(environment);
-  if (should_probe_portal(environment, out->compositor, grim_present))
+  overlay_supported = native_route_supported(environment, grim_present,
+                                             &out->compositor, &answered);
+  if (should_probe_portal(environment, overlay_supported, grim_present))
     portal = probe_portal_capabilities(environment);
 
-  supported = shaula_compositor_supported_in_current_scope(out->compositor,
-                                                            portal.available);
-  overlay_supported = shaula_compositor_overlay_supported(out->compositor);
+  supported = answered != 0 ? 1
+                            : shaula_compositor_supported_in_current_scope(
+                                  out->compositor, portal.available);
   if (!boolean_valid(supported) || !boolean_valid(overlay_supported)) {
     decision_reset(out);
     return SHAULA_CAPABILITIES_STATUS_INVALID_ARGUMENT;
@@ -289,8 +335,9 @@ shaula_capabilities_resolve(const ShaulaCapabilitiesEnvironment *environment,
   out->grim_available = grim_present;
   out->portal_available = portal.available;
   out->portal_window_capable = portal.window_capable;
-  out->backend = resolve_backend(environment, out->compositor, grim_present,
-                                 portal.available);
+  out->backend = resolve_backend(
+      environment, out->compositor.kind != SHAULA_COMPOSITOR_KIND_UNSUPPORTED,
+      overlay_supported, grim_present, portal.available);
   out->capture = capture_modes_for(out->backend, supported);
   out->capture_route_available =
       out->backend == SHAULA_BACKEND_KIND_GRIM_WLROOTS ||

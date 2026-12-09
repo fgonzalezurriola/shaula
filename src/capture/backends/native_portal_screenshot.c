@@ -1,3 +1,5 @@
+#include "runtime/portal_app_id.h"
+
 #include <gio/gio.h>
 #include <glib.h>
 #include <stdio.h>
@@ -137,6 +139,10 @@ static gboolean copy_uri_to_output(const char *uri, const char *output,
   GFile *dest = g_file_new_for_path(output);
   gboolean ok = g_file_copy(source, dest, G_FILE_COPY_OVERWRITE, NULL, NULL,
                             NULL, error);
+  /* Desktops write this file to the user's Pictures folder only to hand it
+   * over. Shaula decides what is kept, so leaving it would save every capture. */
+  if (ok && !g_file_equal(source, dest))
+    (void)g_file_delete(source, NULL, NULL);
   g_object_unref(source);
   g_object_unref(dest);
   return ok;
@@ -189,6 +195,8 @@ static int portal_capture(const ShaulaPortalArgs *args) {
     g_clear_error(&error);
     return SHAULA_EXIT_BACKEND_UNAVAILABLE;
   }
+
+  shaula_portal_register_app_id(connection);
 
   char token[96];
   g_snprintf(token, sizeof(token), "shaula_%u_%u", (guint)getpid(),

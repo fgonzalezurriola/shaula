@@ -1,7 +1,7 @@
 project(
   'shaula',
   'c',
-  version: '0.1.11',
+  version: '0.1.12',
   meson_version: '>=1.3.0',
   default_options: [
     'c_std=c11',
@@ -10,6 +10,7 @@ project(
 )
 
 cc = meson.get_compiler('c')
+fs = import('fs')
 
 shaula_warning_args = cc.get_supported_arguments(
   '-Wpedantic',
@@ -43,6 +44,7 @@ json_glib_dep = dependency('json-glib-1.0')
 cairo_dep = dependency('cairo')
 pango_cairo_dep = dependency('pangocairo')
 layer_shell_dep = dependency('gtk4-layer-shell-0')
+wayland_client_dep = dependency('wayland-client')
 math_dep = cc.find_library('m', required: true)
 
 shaula_capabilities_include = include_directories('src')
@@ -66,8 +68,8 @@ subdir('src/notify')
 subdir('src/runtime')
 subdir('src/clipboard')
 subdir('src/preview')
-subdir('src/explore')
 subdir('src/compositor')
+subdir('src/explore')
 subdir('src/capabilities')
 subdir('src/preflight')
 subdir('src/config')

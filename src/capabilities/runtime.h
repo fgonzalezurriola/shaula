@@ -72,7 +72,8 @@ _Static_assert(SHAULA_BACKEND_KIND_NONE == 0 &&
 
 /*
  * Resolve compositor support and one verified capture route. `grim-wlroots` is
- * selected only when grim resolves; `portal-screenshot` is selected only after
+ * selected only when grim resolves and the compositor offers output capture and
+ * layer-shell; `portal-screenshot` is selected only after
  * the Screenshot portal interface is verified. A supported compositor can
  * therefore return backend NONE with capture_route_available=false.
  */

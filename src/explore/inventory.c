@@ -1,5 +1,6 @@
 #include "explore/inventory.h"
 
+#include "compositor/wayland_session.h"
 #include "runtime/process_exec.h"
 
 #include <json-glib/json-glib.h>
@@ -85,6 +86,38 @@ static JsonNode *run_niri_json(const char *command) {
   JsonNode *root = parsed ? json_node_copy(json_parser_get_root(parser)) : NULL;
   g_object_unref(parser);
   return root;
+}
+
+static void builder_add_member_int(JsonBuilder *builder, const char *name,
+                                   gint64 value) {
+  json_builder_set_member_name(builder, name);
+  json_builder_add_int_value(builder, value);
+}
+
+/* Describes standard wl_output data in the shape append_outputs() reads. */
+static JsonNode *wayland_outputs(const char *display_name) {
+  g_auto(ShaulaWaylandSession) session = {0};
+  if (!shaula_wayland_session_probe(display_name, &session) ||
+      session.outputs->len == 0U)
+    return NULL;
+  g_autoptr(JsonBuilder) builder = json_builder_new();
+  json_builder_begin_array(builder);
+  for (guint i = 0; i < session.outputs->len; i++) {
+    const ShaulaWaylandOutput *output = g_ptr_array_index(session.outputs, i);
+    json_builder_begin_object(builder);
+    json_builder_set_member_name(builder, "name");
+    json_builder_add_string_value(builder,
+                                  output->name != NULL ? output->name : "");
+    builder_add_member_int(builder, "x", output->x);
+    builder_add_member_int(builder, "y", output->y);
+    builder_add_member_int(builder, "width", output->width);
+    builder_add_member_int(builder, "height", output->height);
+    json_builder_set_member_name(builder, "scale");
+    json_builder_add_double_value(builder, output->scale);
+    json_builder_end_object(builder);
+  }
+  json_builder_end_array(builder);
+  return json_builder_get_root(builder);
 }
 
 static void add_nullable_string(JsonBuilder *builder, const char *name,
@@ -336,19 +369,19 @@ static char *builder_to_data(JsonBuilder *builder) {
 void shaula_explore_inventory_init(ShaulaExploreInventory *inventory) {
   if (inventory == NULL)
     return;
-  inventory->result_json = NULL;
-  inventory->inventory_available = FALSE;
+  *inventory = (ShaulaExploreInventory){0};
 }
 
 void shaula_explore_inventory_clear(ShaulaExploreInventory *inventory) {
   if (inventory == NULL)
     return;
   g_clear_pointer(&inventory->result_json, g_free);
-  inventory->inventory_available = FALSE;
+  *inventory = (ShaulaExploreInventory){0};
 }
 
 gboolean shaula_explore_inventory_build(const char *compositor_kind,
                                          const char *compositor_label,
+                                         const char *display_name,
                                          const char *focused_output_name,
                                          gboolean brief,
                                          ShaulaExploreInventory *inventory) {
@@ -366,13 +399,15 @@ gboolean shaula_explore_inventory_build(const char *compositor_kind,
       windows = run_niri_json("windows");
     }
   }
-  inventory->inventory_available =
+  inventory->windows_available =
       outputs != NULL && (brief || (workspaces != NULL && windows != NULL));
-  if (!inventory->inventory_available) {
+  if (!inventory->windows_available) {
     g_clear_pointer(&outputs, json_node_free);
     g_clear_pointer(&workspaces, json_node_free);
     g_clear_pointer(&windows, json_node_free);
+    outputs = wayland_outputs(display_name);
   }
+  inventory->outputs_available = outputs != NULL;
 
   gint64 focused_workspace = 0;
   gint64 focused_window = 0;

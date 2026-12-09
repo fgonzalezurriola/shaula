@@ -1,5 +1,6 @@
 #include "compositor/focused_output.h"
 
+#include "compositor/wayland_session.h"
 #include "runtime/env.h"
 #include "runtime/process_exec.h"
 
@@ -107,6 +108,34 @@ static gboolean focused_span_ascii_equal_case_insensitive(ShaulaEnvSpan value,
          g_ascii_strncasecmp(value.data, literal, value.length) == 0;
 }
 
+/* Private IPC wins where it exists because it reports keyboard focus. */
+static ShaulaFocusedOutputStatus focused_output_probe_ipc(
+    ShaulaCompositorDetection compositor, ShaulaFocusedOutputResult *result) {
+  static const char *const niri_argv[] = {
+      "niri", "msg", "-j", "focused-output", NULL,
+  };
+  static const char *const sway_argv[] = {
+      "swaymsg", "-t", "get_outputs", "-r", NULL,
+  };
+  static const char *const hyprland_argv[] = {
+      "hyprctl", "monitors", "-j", NULL,
+  };
+
+  if (compositor.kind == SHAULA_COMPOSITOR_KIND_NIRI) {
+    return focused_output_run_probe(niri_argv, 8192U,
+                                    focused_output_select_niri, result);
+  }
+  if (focused_span_ascii_equal_case_insensitive(compositor.label, "sway")) {
+    return focused_output_run_probe(sway_argv, 65536U,
+                                    focused_output_select_from_array, result);
+  }
+  if (focused_span_ascii_equal_case_insensitive(compositor.label, "hyprland")) {
+    return focused_output_run_probe(hyprland_argv, 65536U,
+                                    focused_output_select_from_array, result);
+  }
+  return SHAULA_FOCUSED_OUTPUT_STATUS_OK;
+}
+
 void shaula_focused_output_result_init(ShaulaFocusedOutputResult *result) {
   if (result == NULL) {
     return;
@@ -127,17 +156,9 @@ void shaula_focused_output_result_clear(ShaulaFocusedOutputResult *result) {
 ShaulaFocusedOutputStatus shaula_focused_output_resolve(
     const ShaulaFocusedOutputEnvironment *environment,
     ShaulaFocusedOutputResult *out_result) {
-  static const char *const niri_argv[] = {
-      "niri", "msg", "-j", "focused-output", NULL,
-  };
-  static const char *const sway_argv[] = {
-      "swaymsg", "-t", "get_outputs", "-r", NULL,
-  };
-  static const char *const hyprland_argv[] = {
-      "hyprctl", "monitors", "-j", NULL,
-  };
   ShaulaEnvSpan override = {0};
   ShaulaCompositorDetection compositor = {0};
+  ShaulaFocusedOutputStatus status = SHAULA_FOCUSED_OUTPUT_STATUS_OK;
 
   if (out_result == NULL) {
     return SHAULA_FOCUSED_OUTPUT_STATUS_INVALID_ARGUMENT;
@@ -153,23 +174,33 @@ ShaulaFocusedOutputStatus shaula_focused_output_resolve(
                                     override.length, out_result);
   }
 
-  if (shaula_compositor_detect(&environment->compositor, &compositor) !=
-      SHAULA_COMPOSITOR_STATUS_OK) {
-    return SHAULA_FOCUSED_OUTPUT_STATUS_OK;
+  g_auto(ShaulaWaylandSession) session = {0};
+  const gboolean probed =
+      shaula_env_value_trimmed(environment->compositor.shaula_compositor,
+                               &override) != SHAULA_ENV_STATUS_VALID &&
+      shaula_wayland_session_probe(environment->compositor.wayland_display,
+                                   &session);
+  if ((!probed || session.outputs->len > 1U) &&
+      shaula_compositor_detect(&environment->compositor, &compositor) ==
+          SHAULA_COMPOSITOR_STATUS_OK) {
+    status = focused_output_probe_ipc(compositor, out_result);
   }
-  if (compositor.kind == SHAULA_COMPOSITOR_KIND_NIRI) {
-    return focused_output_run_probe(niri_argv, 8192U,
-                                    focused_output_select_niri, out_result);
+  if (!probed || status != SHAULA_FOCUSED_OUTPUT_STATUS_OK) {
+    return status;
   }
-  if (focused_span_ascii_equal_case_insensitive(compositor.label, "sway")) {
-    return focused_output_run_probe(sway_argv, 65536U,
-                                    focused_output_select_from_array,
-                                    out_result);
+  /* A nested session inherits its parent's IPC socket, which names outputs this
+   * compositor does not have. */
+  if (out_result->present != 0) {
+    if (shaula_wayland_session_find_output(
+            &session, (const char *)out_result->name.data) != NULL) {
+      return status;
+    }
+    shaula_focused_output_result_clear(out_result);
   }
-  if (focused_span_ascii_equal_case_insensitive(compositor.label, "hyprland")) {
-    return focused_output_run_probe(hyprland_argv, 65536U,
-                                    focused_output_select_from_array,
-                                    out_result);
-  }
-  return SHAULA_FOCUSED_OUTPUT_STATUS_OK;
+  g_autofree char *active = shaula_wayland_session_active_output(
+      environment->compositor.wayland_display);
+  return active != NULL
+             ? focused_output_copy_name((const uint8_t *)active, strlen(active),
+                                        out_result)
+             : SHAULA_FOCUSED_OUTPUT_STATUS_OK;
 }

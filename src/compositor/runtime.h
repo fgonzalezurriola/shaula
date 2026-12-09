@@ -56,8 +56,10 @@ _Static_assert(SHAULA_COMPOSITOR_STATUS_OK == 0 &&
  * locale-sensitive classification, and has no mutable global state.
  *
  * Detection precedence is SHAULA_COMPOSITOR, NIRI_SOCKET presence,
- * XDG_CURRENT_DESKTOP first token, XDG_SESSION_DESKTOP, WAYLAND_DISPLAY
- * presence, then unsupported. Explicit/session values are trimmed only through
+ * XDG_CURRENT_DESKTOP (first known token, else the first one),
+ * XDG_SESSION_DESKTOP, WAYLAND_DISPLAY presence, then unsupported. Names only
+ * label the session and route captures when the compositor cannot be asked; see
+ * compositor/wayland_session.h. Explicit/session values are trimmed only through
  * runtime/env.h's ASCII whitespace contract. Empty NIRI_SOCKET and
  * WAYLAND_DISPLAY values still count as present for compatibility.
  */

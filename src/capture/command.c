@@ -4,6 +4,7 @@
 #include "cli/json.h"
 #include "clipboard/clipboard.h"
 #include "compositor/focused_output.h"
+#include "compositor/wayland_session.h"
 #include "config/config.h"
 #include "errors/taxonomy.h"
 #include "overlay/overlay_protocol.h"
@@ -559,6 +560,53 @@ static gboolean crop_frozen_source(const FrozenSource *source,
          exit_code == 0;
 }
 
+/*
+ * Portals return the whole desktop for a noninteractive request, so fullscreen
+ * keeps only the active output. Returns FALSE when several outputs exist and the
+ * active one is unknown (GNOME) or the image does not match the layout; the
+ * caller then reports the wider capture as focused_output_unavailable.
+ */
+static gboolean crop_portal_to_active_output(const char *path) {
+  g_auto(ShaulaWaylandSession) session = {0};
+  if (g_getenv("SHAULA_COMPOSITOR") != NULL ||
+      !shaula_wayland_session_probe(g_getenv("WAYLAND_DISPLAY"), &session) ||
+      session.outputs->len <= 1U)
+    return TRUE;
+  g_autofree char *name = focused_output();
+  const ShaulaWaylandOutput *active =
+      shaula_wayland_session_find_output(&session, name);
+  gint32 left = G_MAXINT32;
+  gint32 top = G_MAXINT32;
+  gint32 right = G_MININT32;
+  gint32 bottom = G_MININT32;
+  for (guint i = 0; i < session.outputs->len; i++) {
+    const ShaulaWaylandOutput *output = g_ptr_array_index(session.outputs, i);
+    left = MIN(left, output->x);
+    top = MIN(top, output->y);
+    right = MAX(right, output->x + output->width);
+    bottom = MAX(bottom, output->y + output->height);
+  }
+  int image_width = 0;
+  int image_height = 0;
+  if (active == NULL || active->width <= 0 || active->height <= 0 ||
+      gdk_pixbuf_get_file_info(path, &image_width, &image_height) == NULL)
+    return FALSE;
+  const double scale_x = (double)image_width / (double)(right - left);
+  const double scale_y = (double)image_height / (double)(bottom - top);
+  if (ABS(scale_x - scale_y) > 0.01 * scale_x)
+    return FALSE;
+  const FrozenSource desktop = {
+      .path = (char *)path,
+      .local_geometry = {.x = active->x - left,
+                         .y = active->y - top,
+                         .width = (guint32)active->width,
+                         .height = (guint32)active->height},
+      .surface_width = (guint32)(right - left),
+      .surface_height = (guint32)(bottom - top),
+  };
+  return crop_frozen_source(&desktop, path);
+}
+
 /* Runs the interactive helper through its environment/stdout protocol. */
 static SelectionStatus select_area(const CaptureOptions *options,
                                    FrozenSource *frozen,
@@ -975,6 +1023,9 @@ int shaula_capture_command_run(int argc, char **argv) {
     return capture_error(command, "ERR_CAPTURE_BACKEND_UNAVAILABLE",
                          "capture backend unavailable", "{}");
   }
+
+  if (portal_backend && fullscreen_mode)
+    focus_unavailable = !crop_portal_to_active_output(output);
 
   g_autoptr(GError) image_error = NULL;
   g_autoptr(GdkPixbuf) image = gdk_pixbuf_new_from_file(output, &image_error);

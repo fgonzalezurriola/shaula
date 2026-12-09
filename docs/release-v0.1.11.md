@@ -40,7 +40,7 @@ Measured on one 1080p output:
 ## Other changes
 
 - Capture history is stored in the XDG state directory with numeric ids.
-- Shaula keeps the five newest backups of each configuration file it edits.
+- Shaula keeps the five newest backups of its own `config.toml`.
 - The capture session lock uses `flock`, so a crash cannot leave it held.
 - `shaula-clipboard-provider` is removed. `wl-copy` publishes the clipboard.
 

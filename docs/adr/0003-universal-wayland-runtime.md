@@ -20,13 +20,20 @@ Each publish pipes the complete PNG or UTF-8 payload to `wl-copy --type <mime>` 
 
 `src/capabilities/runtime.{c,h}` remains the single backend-decision seam. A backend is selected only after its prerequisite is verified:
 
-- compatible Niri/wlroots sessions use the `grim-wlroots` adapter only when `grim` is present;
+- the session's Wayland registry decides whether the native route exists: it needs `zwlr_layer_shell_v1` for the overlay, plus `zwlr_screencopy_manager_v1` or `ext-image-copy-capture-v1` output capture. When only the ext protocol exists, a one-pixel `grim` capture verifies it, because `grim` before 1.5 lacks support;
+- sessions with the native route use the `grim-wlroots` adapter only when `grim` is present;
 - otherwise a verified `org.freedesktop.portal.Screenshot` interface selects the `portal-screenshot` adapter;
 - otherwise the runtime reports no usable capture route.
+
+Desktop names (`XDG_CURRENT_DESKTOP`) only label the session. They decide the route when `SHAULA_COMPOSITOR` forces a name or no compositor answers. An allowlist of names previously rejected working sessions such as `ubuntu:GNOME` and COSMIC.
 
 There is no distinct Niri-native backend label because the implementation is `grim`.
 
 Native area and quick capture use Shaula's layer-shell overlay. Portal area and quick capture invoke the portal helper directly and use the desktop portal's interactive picker. Portal area capture never prepares a frozen source and never launches `shaula-overlay`.
+
+A noninteractive portal screenshot contains every output. `all-screens` keeps it, and `fullscreen` crops it to the active output when layer-shell can report one (KDE). GNOME cannot, so a multi-monitor `fullscreen` there keeps every output and adds `focused_output_unavailable`. The helper deletes the portal's own copy after reading it.
+
+Portal clients register the `shaula` application id through `org.freedesktop.host.portal.Registry` before their first portal call. GNOME requires it for GlobalShortcuts.
 
 Portal helper cancellation, timeout, unavailability, and malformed/failed outcomes remain distinct through the capture command and map to deterministic `ERR_*` results.
 

@@ -1,16 +1,16 @@
 # Shaula Context
 
-Last updated: 2026-12-08
+Last updated: 2026-12-09
 
 ## Current release
 
-The current release is **v0.1.11**. The production application,
+The current release is **v0.1.12**. The production application,
 helpers, tests, packaging, and release workflows are implemented in C and built
 with Meson. The earlier v0.1.6 image-composition proposal is retained only as
 historical design input in `docs/plan-v0.1.6.md`; the bounded composition and
 expandable-canvas implementation is part of this release.
 
-The release notes are in `docs/release-v0.1.11.md`. The release procedure and AUR
+The release notes are in `docs/release-v0.1.12.md`. The release procedure and AUR
 finalization steps are in `docs/releasing.md`.
 
 ADR-0005 records the bounded expandable-canvas contracts for image composition.
@@ -72,8 +72,9 @@ opens a picker and lists the four `--no-*` flags.
   `ERR_CAPTURE_BACKEND_UNAVAILABLE`.
 - `--geometry "X,Y WxH"` (area, quick) uses global logical coordinates, never
   launches the overlay or frozen source, and does not replace `previous-area`.
-- Without `--output-name`, native fullscreen and focused captures probe focus on
-  Niri, Sway, and Hyprland (`hyprctl monitors -j`). When no focused output can be
+- Without `--output-name`, fullscreen and focused captures use the only output, or
+  probe focus through Niri, Sway, or Hyprland IPC, or map an invisible 1x1 layer
+  surface and read where the compositor placed it. When no focused output can be
   resolved they capture every output and add the `focused_output_unavailable`
   warning.
 - `capture window` always returns `ERR_CAPTURE_MODE_UNSUPPORTED`, with or without
@@ -101,7 +102,39 @@ the suite was trimmed),
 that left `previous-area` and the screenshots folder unchanged. Portal behavior
 was checked only through a forced backend, not on GNOME or KDE. The Hyprland and
 no-focus fallback routes were checked with stub `hyprctl` and `grim` binaries,
-not on those compositors.
+not on those compositors. The next section replaces that gap.
+
+## Wayland compatibility
+
+`src/compositor/wayland_session.{c,h}` reads the compositor's protocol list and
+outputs, and ADR-0003 describes how that selects the capture route. v0.1.11 and
+older routed by desktop name and returned `ERR_UNSUPPORTED_COMPOSITOR` on
+`ubuntu:GNOME`, COSMIC, Cinnamon, Pantheon, Budgie, XFCE, and LXQt. `explore` now
+lists outputs on every compositor; off Niri it has no windows or workspaces and
+warns with `explore_windows_unavailable`.
+
+Checked on 2026-12-08 with real compositors in an isolated Arch root, all
+headless or nested, most with two outputs:
+
+| Session | Route | Result |
+| --- | --- | --- |
+| Sway 1.12, labwc 0.20, Wayfire 0.11 | grim | Fullscreen, all-screens, active output; frozen overlay on Sway and labwc |
+| Hyprland 0.57 | grim | Fullscreen, all-screens, active output |
+| COSMIC 1.12 (one output) | grim, ext protocol | Fullscreen, all-screens, clipboard |
+| river 0.5 without a window manager | grim | Captures every output; active output unknown |
+| KDE KWin 6.8 | portal | Fullscreen cropped to the active output, all-screens, clipboard |
+| GNOME Shell 51 as `ubuntu:GNOME` | portal | Fullscreen, all-screens, area, clipboard, shortcut approval and activation |
+| Weston 15 | none | `ERR_CAPTURE_BACKEND_UNAVAILABLE`, as expected |
+
+Not checked: KDE area picker and shortcut approval (the request reaches
+`xdg-desktop-portal-kde`, but its dialog did not render without Plasma),
+GNOME shortcut persistence after a new login, and any of these on physical
+hardware. The screenshot permission was granted in the portal's permission store
+instead of through its dialog.
+
+The overlay defines fallback accent colors, because plain GTK themes lack them
+and the Capture label was unreadable. `shaula setup` restores the Noctalia bar
+widget, with its position and options, from the newest settings backup.
 
 ## Capture latency and overlay targeting
 
@@ -117,8 +150,8 @@ Live and frozen overlays both receive the focused output name. Without one, the
 overlay uses the only monitor, or the monitor its surface mapped to. Live mode
 previously assumed a 1920x1080 output at `0,0`, so it failed on any other layout.
 Old and new binaries were compared in a nested Niri with its output at `1920,0`.
-Frozen capture on a multi-output compositor without a focus probe (river, labwc)
-is still wrong: the background shows every output.
+Frozen capture needs the active output. Compositors that cannot report one also
+cannot map the overlay, so the background never shows several outputs.
 
 ## Preview launch contract
 
@@ -156,7 +189,7 @@ session and dispatch activations to the existing capture commands.
 
 Capture routing follows ADR-0003:
 
-- Niri and compatible wlroots sessions use the native `grim` route.
+- Sessions that offer output capture and layer-shell use the native `grim` route.
 - Other supported Wayland sessions use the Screenshot portal route.
 - Missing or unavailable routes return deterministic errors.
 - The release and installer payload includes the CLI, overlay, Preview,
@@ -528,12 +561,13 @@ Live Niri validation:
   channel could not draw a region, so the test-owned overlay was cancelled;
   process termination and capture-lock cleanup were verified.
 
-GNOME and KDE interactive portal/graphical validation is **not checked for the
-current implementation**. v0.1.11 ships without claiming those journeys passed.
+GNOME and KDE interactive portal/graphical validation on real desktops is **not
+checked for the current implementation**; see Wayland compatibility for what a
+headless session covered. v0.1.12 ships without claiming those journeys passed.
 
 ## Release boundary
 
-The `v0.1.11` release commit and tag publish the completed work described above.
+The `v0.1.12` release commit and tag publish the completed work described above.
 The release workflow gates publication on optimized x86_64 and QEMU-backed
-AArch64 archives. GNOME and KDE portal journeys remain unvalidated, and v0.1.11
+AArch64 archives. GNOME and KDE portal journeys remain unvalidated, and v0.1.12
 does not claim that they passed.

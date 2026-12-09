@@ -2,6 +2,7 @@
 #include "state.h"
 
 #include "runtime/helper_resolution.h"
+#include "runtime/portal_app_id.h"
 
 #include <gio/gio.h>
 #include <glib.h>
@@ -333,6 +334,37 @@ static int shortcut_index(const char *id) {
   return -1;
 }
 
+/*
+ * GNOME describes triggers as "Press <Shift><Control>1", while other desktops
+ * already return "Ctrl+Shift+1". Both are shown to people as the latter.
+ */
+static char *trigger_display_text(const char *description) {
+  const char *accelerator = strchr(description, '<');
+  guint matched = 0U;
+  if (accelerator == NULL || strchr(accelerator, ' ') != NULL)
+    return g_strdup(description);
+  static const struct {
+    const char *token;
+    const char *label;
+  } modifiers[] = {{"<Super>", "Super+"},     {"<Control>", "Ctrl+"},
+                   {"<Primary>", "Ctrl+"},    {"<Alt>", "Alt+"},
+                   {"<Shift>", "Shift+"}};
+  GString *text = g_string_new(NULL);
+  for (guint i = 0; i < G_N_ELEMENTS(modifiers); i++) {
+    if (strstr(accelerator, modifiers[i].token) != NULL) {
+      g_string_append(text, modifiers[i].label);
+      matched++;
+    }
+  }
+  const char *name = strrchr(accelerator, '>');
+  if (matched == 0U || name == NULL || name[1] == '\0') {
+    g_string_free(text, TRUE);
+    return g_strdup(description);
+  }
+  g_string_append(text, name + 1);
+  return g_string_free(text, FALSE);
+}
+
 static guint provider_apply_shortcut_list(Provider *provider,
                                           GVariant *shortcuts) {
   for (guint i = 0; i < G_N_ELEMENTS(provider->persisted.triggers); i++)
@@ -353,9 +385,9 @@ static guint provider_apply_shortcut_list(Provider *provider,
       GVariant *trigger = g_variant_lookup_value(
           properties, "trigger_description", G_VARIANT_TYPE_STRING);
       provider->persisted.triggers[index] =
-          g_strdup(trigger != NULL
-                       ? g_variant_get_string(trigger, NULL)
-                       : provider->preferences.triggers[index]);
+          trigger != NULL
+              ? trigger_display_text(g_variant_get_string(trigger, NULL))
+              : g_strdup(provider->preferences.triggers[index]);
       g_clear_pointer(&trigger, g_variant_unref);
     }
     g_variant_unref(properties);
@@ -632,6 +664,8 @@ static gboolean provider_connect_portal(Provider *provider, GError **error) {
   provider->portal_version = 0U;
   provider_write_state(provider, SHAULA_SHORTCUT_STATE_PERMISSION_PENDING, "",
                        "Waiting for desktop shortcut approval.");
+  /* A restarted portal forgets the registration, so every connect repeats it. */
+  shaula_portal_register_app_id(provider->bus);
   if (!provider_query_portal_version(provider, error))
     return FALSE;
 

@@ -22,3 +22,11 @@ preference rebinding, persistence, and actionable failure behavior.
 ## Blocked by
 
 None - can start immediately.
+
+## Comments
+
+2026-12-08: headless KWin 6.8 with portal screenshot permission granted by
+script. Fullscreen (cropped to the active output), all-screens, and clipboard
+passed. The shortcut request reached `xdg-desktop-portal-kde` with
+`app_id: shaula`, but its dialog did not render without Plasma. Pending on a real
+desktop: area picker, permission dialog, and every shortcut journey.

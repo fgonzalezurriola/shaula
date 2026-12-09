@@ -6,9 +6,13 @@ Shaula captures, annotates, saves, and copies screenshots on Wayland.
 
 It chooses a working capture route automatically:
 
-- Niri and compatible wlroots compositors use `grim` when it is available.
-- Other Wayland desktops use the desktop Screenshot portal and its interactive
-  picker.
+- Compositors that let clients capture the screen and draw overlays use `grim`
+  and Shaula's own area selector. Niri, Sway, Hyprland, labwc, Wayfire, and
+  COSMIC work this way.
+- GNOME, KDE Plasma, and other Wayland desktops use the desktop Screenshot portal
+  and its interactive picker.
+- Shaula asks the compositor what it supports, so the desktop's name does not
+  matter.
 - Installation stops with an actionable error rather than installing a broken
   application when neither route is available.
 
@@ -25,8 +29,8 @@ everywhere.
 
 ## Current release
 
-The latest stable release is **v0.1.11**. See
-[`docs/release-v0.1.11.md`](docs/release-v0.1.11.md) for that release's highlights
+The latest stable release is **v0.1.12**. See
+[`docs/release-v0.1.12.md`](docs/release-v0.1.12.md) for that release's highlights
 and validation notes.
 
 ## Installation
@@ -191,7 +195,7 @@ Requirements:
 - `jq`
 - GTK4, gtk4-layer-shell, GDK Pixbuf, Cairo, Pango, and JSON-GLib development
   packages
-- Wayland development packages
+- Wayland development packages and `wayland-protocols`
 
 Build and test:
 

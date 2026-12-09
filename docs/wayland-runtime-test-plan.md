@@ -60,7 +60,7 @@ Expected:
 - Niri with `grim` reports `grim-wlroots`.
 - Niri without `grim` probes and selects a verified portal when available.
 - Niri without either route returns `ERR_CAPTURE_BACKEND_UNAVAILABLE`.
-- Portal capture does not advertise `all-screens` or `previous-area`.
+- Portal capture advertises `all-screens` but not `previous-area`.
 - Fallbacks are listed only when the fallback route was actually verified.
 
 The command compatibility fixture also verifies that portal area capture never
@@ -212,7 +212,11 @@ Shaula-owned clipboard provider and the direct portal area orchestration. Broad
 support claims require new graphical Lane 2/3 evidence with the current C/Meson
 implementation.
 
-Artifacts remain outside the repository under
+On 2026-12-08 a headless lab covered Lanes 3 and 4 with the current code, except
+the KDE area picker and shortcut approval. `CONTEXT.md` (Wayland compatibility)
+has the results. Lane 3 still needs a full graphical session.
+
+Artifacts of the earlier guests remain outside the repository under
 `/home/fgonz/dev/shaula-lab/artifacts/`.
 
 ## Evidence template

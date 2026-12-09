@@ -280,7 +280,7 @@ static gboolean ensure_array_member(JsonObject *object, const char *name,
   return TRUE;
 }
 
-static gboolean widget_present(JsonArray *array) {
+static gint widget_index(JsonArray *array) {
   const guint length = json_array_get_length(array);
   for (guint i = 0U; i < length; i++) {
     JsonNode *node = json_array_get_element(array, i);
@@ -290,9 +290,9 @@ static gboolean widget_present(JsonArray *array) {
     if (json_object_has_member(item, "id") &&
         g_strcmp0(json_object_get_string_member(item, "id"),
                   "plugin:shaula") == 0)
-      return TRUE;
+      return (gint)i;
   }
-  return FALSE;
+  return -1;
 }
 
 static void remove_widget(JsonArray *array) {
@@ -353,6 +353,68 @@ static ShaulaNoctaliaStatus update_plugins_json(const char *path,
              : SHAULA_NOCTALIA_STATUS_IO_FAILED;
 }
 
+static gint compare_names(gconstpointer left, gconstpointer right) {
+  return strcmp(left, right);
+}
+
+/*
+ * Uninstalling removes the widget together with its place in the bar and its
+ * options. Setup puts it back from the newest settings backup that still has it.
+ */
+static gboolean restore_widget_from_backup(const char *path,
+                                           JsonObject *widgets) {
+  static const char *const sections[] = {"left", "center", "right"};
+  g_autofree char *directory = g_path_get_dirname(path);
+  g_autofree char *name = g_path_get_basename(path);
+  g_autofree char *prefix = g_strconcat(name, ".shaula-backup-", NULL);
+  g_autoptr(GPtrArray) backups = g_ptr_array_new_with_free_func(g_free);
+  g_autoptr(GDir) dir = g_dir_open(directory, 0, NULL);
+  const char *entry = NULL;
+  while (dir != NULL && (entry = g_dir_read_name(dir)) != NULL) {
+    if (g_str_has_prefix(entry, prefix))
+      g_ptr_array_add(backups, g_strdup(entry));
+  }
+  /* Names end in a fixed-width Unix timestamp, so they sort by age. */
+  g_ptr_array_sort_values(backups, compare_names);
+  for (guint i = backups->len; i > 0U; i--) {
+    g_autofree char *backup = g_build_filename(
+        directory, g_ptr_array_index(backups, i - 1U), NULL);
+    JsonObject *root = NULL;
+    g_autoptr(JsonParser) parser = load_json_object(backup, &root);
+    JsonNode *bar = parser != NULL ? json_object_get_member(root, "bar") : NULL;
+    JsonNode *saved = bar != NULL && JSON_NODE_HOLDS_OBJECT(bar)
+                          ? json_object_get_member(json_node_get_object(bar),
+                                                   "widgets")
+                          : NULL;
+    if (saved == NULL || !JSON_NODE_HOLDS_OBJECT(saved))
+      continue;
+    for (guint s = 0U; s < G_N_ELEMENTS(sections); s++) {
+      JsonNode *node =
+          json_object_get_member(json_node_get_object(saved), sections[s]);
+      JsonArray *source = node != NULL && JSON_NODE_HOLDS_ARRAY(node)
+                              ? json_node_get_array(node)
+                              : NULL;
+      const gint index = source != NULL ? widget_index(source) : -1;
+      if (index < 0)
+        continue;
+      JsonArray *target = json_object_get_array_member(widgets, sections[s]);
+      const guint length = json_array_get_length(target);
+      g_autoptr(JsonArray) rebuilt = json_array_new();
+      for (guint item = 0U; item <= length; item++) {
+        if (item == MIN((guint)index, length))
+          json_array_add_element(rebuilt, json_array_dup_element(
+                                              source, (guint)index));
+        if (item < length)
+          json_array_add_element(rebuilt, json_array_dup_element(target, item));
+      }
+      json_object_set_array_member(widgets, sections[s],
+                                   json_array_ref(rebuilt));
+      return TRUE;
+    }
+  }
+  return FALSE;
+}
+
 static ShaulaNoctaliaStatus update_settings_json(const char *path,
                                                  gboolean install,
                                                  gboolean dry_run,
@@ -385,8 +447,9 @@ static ShaulaNoctaliaStatus update_settings_json(const char *path,
       !ensure_array_member(widgets, "right", &right))
     return SHAULA_NOCTALIA_STATUS_INVALID_STATE;
   if (install) {
-    if (!widget_present(left) && !widget_present(center) &&
-        !widget_present(right)) {
+    if (widget_index(left) < 0 && widget_index(center) < 0 &&
+        widget_index(right) < 0 &&
+        !restore_widget_from_backup(path, widgets)) {
       JsonObject *item = json_object_new();
       json_object_set_string_member(item, "id", "plugin:shaula");
       json_array_add_object_element(right, item);

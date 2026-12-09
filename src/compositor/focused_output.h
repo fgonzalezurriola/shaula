@@ -48,10 +48,13 @@ void shaula_focused_output_result_clear(ShaulaFocusedOutputResult *result);
  * call. A successful present name is GLib-owned, length-bearing, NUL-terminated,
  * and must be cleared with shaula_focused_output_result_clear().
  *
- * A nonempty ASCII-trimmed SHAULA_OVERLAY_OUTPUT_NAME wins. Otherwise Niri is
+ * A nonempty ASCII-trimmed SHAULA_OVERLAY_OUTPUT_NAME wins, then the only output
+ * of a single-output session. Otherwise Niri is
  * probed with `niri msg -j focused-output`, Sway with
- * `swaymsg -t get_outputs -r`, and Hyprland with `hyprctl monitors -j`. Other
- * compositors report absence without a probe. Spawn failures, nonzero exits, output-limit
+ * `swaymsg -t get_outputs -r`, and Hyprland with `hyprctl monitors -j`. Any
+ * other compositor, or a failed probe, falls back to
+ * shaula_wayland_session_active_output() unless SHAULA_COMPOSITOR forces a name.
+ * Spawn failures, nonzero exits, output-limit
  * failures, and malformed or incomplete JSON are best-effort absence, not
  * public ERR_* failures. Only allocation of the final returned name is reported
  * as OUT_OF_MEMORY.
