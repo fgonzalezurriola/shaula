@@ -1,6 +1,6 @@
 # Maintainer: fgonzalezurriola <fgonzalezurriola@gmail.com>
 pkgname=shaula-bin
-pkgver=0.1.12
+pkgver=0.1.13
 pkgrel=1
 pkgdesc='Capture, annotate, save, and copy screenshots on Wayland (prebuilt)'
 arch=('x86_64' 'aarch64')
@@ -23,7 +23,8 @@ depends=(
 optdepends=(
   'grim: native capture on Niri, Sway, Hyprland, and other screencopy compositors'
   'niri: compositor-specific setup integration'
-  'quickshell: Noctalia Shell integration'
+  'quickshell: Noctalia 4 (noctalia-shell) bar integration'
+  'noctalia: Noctalia 5 bar integration'
   'ttf-geist: recommended UI font'
   'ttf-excalifont: recommended annotation font'
 )

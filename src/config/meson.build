@@ -1,6 +1,6 @@
 shaula_config_c = static_library(
   'shaula-config-c',
-  ['config.c', 'niri_managed.c', 'noctalia_managed.c'],
+  ['config.c', 'niri_managed.c', 'noctalia_managed.c', 'noctalia_v5.c'],
   include_directories: include_directories('..'),
   dependencies: [glib_dep, json_glib_dep, shaula_runtime_dep],
 )

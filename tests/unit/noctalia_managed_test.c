@@ -183,6 +183,8 @@ static void test_invalid_and_unmanaged_are_safe(void) {
 
 int main(int argc, char **argv) {
   g_test_init(&argc, &argv, NULL);
+  /* These cases cover the Noctalia 4 JSON state, even where Noctalia 5 runs. */
+  g_setenv("SHAULA_NOCTALIA_VERSION", "4", TRUE);
   g_test_add_func("/config/noctalia/install-remove-idempotent",
                   test_install_remove_idempotent);
   g_test_add_func("/config/noctalia/invalid-unmanaged-safe",

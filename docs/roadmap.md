@@ -130,6 +130,12 @@ between `grim` and the Screenshot portal from the compositor's protocols. See
 `docs/release-v0.1.12.md`. Full GNOME and KDE desktop journeys remain
 unvalidated.
 
+## Released: v0.1.13
+
+Released with Noctalia 5 bar integration through a plugin source (ADR-0006),
+and with Wayland session discovery for shells started outside the desktop
+session, such as agent hosts. See `docs/release-v0.1.13.md`.
+
 ## Current non-goals
 
 - exposing placeholders for unfinished features;

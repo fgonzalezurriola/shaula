@@ -1,7 +1,7 @@
 project(
   'shaula',
   'c',
-  version: '0.1.12',
+  version: '0.1.13',
   meson_version: '>=1.3.0',
   default_options: [
     'c_std=c11',
@@ -115,6 +115,10 @@ install_subdir(
 install_subdir(
   'integrations/noctalia/shaula',
   install_dir: get_option('datadir') / 'shaula' / 'integrations' / 'noctalia',
+)
+install_subdir(
+  'integrations/noctalia-v5/shaula',
+  install_dir: get_option('datadir') / 'shaula' / 'integrations' / 'noctalia-v5',
 )
 
 subdir('tests/unit')

@@ -176,6 +176,7 @@ setup_env=(
   HOME="${setup_root}/home"
   XDG_CONFIG_HOME="${setup_root}/config"
   SHAULA_NOCTALIA_PLUGIN_SOURCE="${SOURCE_ROOT}/integrations/noctalia/shaula"
+  SHAULA_NOCTALIA_VERSION=4
   SHAULA_SHORTCUTS_TEST_PORTAL=unsupported
 )
 setup_first="$(env "${setup_env[@]}" "${BUILD_ROOT}/shaula" setup \

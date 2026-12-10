@@ -2,7 +2,9 @@
 
 #include "clipboard/clipboard.h"
 #include "config/config.h"
+#include "config/noctalia_managed.h"
 #include "runtime/helper_resolution.h"
+#include "runtime/session_env.h"
 #include "shortcuts/shortcuts.h"
 #include "support.h"
 
@@ -87,22 +89,29 @@ int shaula_doctor_command_run(int argc, char **argv) {
       noctalia_dir != NULL
           ? g_build_filename(noctalia_dir, "settings.json", NULL)
           : NULL;
+  const int noctalia_version = shaula_noctalia_version();
+  const char *noctalia_version_json =
+      noctalia_version == 5 ? "5" : (noctalia_version == 4 ? "4" : "null");
+  const gboolean noctalia_installed = shaula_noctalia_installed();
   g_autofree char *grim_path = shaula_executable_find_grim();
   g_autofree char *shortcuts_json = doctor_shortcut_status_json();
 
   g_autofree char *result = g_strdup_printf(
       "{\"paths\":{\"binary\":%s,\"config_file\":%s,"
-      "\"config_exists\":%s},\"wayland\":{\"wayland_display\":%s},"
+      "\"config_exists\":%s},\"wayland\":{\"wayland_display\":%s,"
+      "\"source\":\"%s\"},"
       "\"tools\":{\"grim\":{\"found\":%s},"
        "\"wl-copy\":{\"found\":%s}},\"noctalia\":{"
       "\"dir_exists\":%s,\"plugins_dir_exists\":%s,"
       "\"plugins_json_exists\":%s,\"settings_json_exists\":%s,"
-      "\"shaula_plugin_dir_exists\":%s,\"plugin_installed\":%s},"
+      "\"shaula_plugin_dir_exists\":%s,\"version\":%s,"
+      "\"plugin_installed\":%s},"
       "\"shortcuts\":%s}",
       self_json, config_json_value,
       shaula_command_json_bool(config_path != NULL &&
                                g_file_test(config_path, G_FILE_TEST_EXISTS)),
       g_getenv("WAYLAND_DISPLAY") != NULL ? "\"present\"" : "null",
+      shaula_session_env_source_name(),
       shaula_command_json_bool(grim_path != NULL),
       shaula_command_json_bool(shaula_clipboard_provider_available()),
       shaula_command_json_bool(noctalia_dir != NULL &&
@@ -119,9 +128,7 @@ int shaula_doctor_command_run(int argc, char **argv) {
       shaula_command_json_bool(
           noctalia_plugin != NULL &&
           g_file_test(noctalia_plugin, G_FILE_TEST_IS_DIR)),
-      shaula_command_json_bool(
-          noctalia_plugin != NULL &&
-          g_file_test(noctalia_plugin, G_FILE_TEST_IS_DIR)),
+      noctalia_version_json, shaula_command_json_bool(noctalia_installed),
       shortcuts_json);
 
   g_autofree char *timestamp = shaula_command_json_timestamp();

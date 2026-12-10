@@ -20,7 +20,9 @@ Mutable user state is owned by `shaula setup` and `shaula settings`:
 - explicit shortcut-choice state;
 - the optional shortcut-provider XDG autostart entry and provider status state;
 - managed Niri Preview window-rule block;
-- the installed Noctalia plugin directory and matching Noctalia JSON state.
+- the installed Noctalia 4 plugin directory and matching Noctalia JSON state;
+- the Noctalia 5 `shaula` plugin source, enabled state, and bar entry, changed
+  only through `noctalia msg` (ADR-0006).
 
 `./dev` only orchestrates development build, staging, install, setup, validation,
 and reload operations. Package hooks must not mutate user configuration.
@@ -164,12 +166,16 @@ Niri integration owns one Preview placement block:
 
 - `// BEGIN/END SHAULA PREVIEW WINDOW RULE`
 
-Noctalia integration installs only into a directory marked `.shaula-managed`.
+Noctalia 4 integration installs only into a directory marked `.shaula-managed`.
 It refuses to overwrite or remove an unmarked plugin directory. When present,
 `plugins.json` must use version 2 with an object `states` member, and
 `settings.json` must expose `bar.widgets`; otherwise setup fails without applying
 that mutation. Missing Noctalia JSON files are reported as skipped rather than
 invented.
+
+Noctalia 5 integration needs a running shell and reports `skipped` otherwise.
+`version` in `integrations/noctalia-v5/shaula/plugin.toml` and in the Noctalia 4
+`manifest.json` must match the Meson version; the release contract checks both.
 
 ## Clipboard publication
 
@@ -212,16 +218,17 @@ exercise an explicit shortcut decline after installation, run
 `shaula setup --no-shortcuts`.
 
 `./dev noctalia-load` is widget-only: it builds Shaula, runs setup with Niri
-disabled and Noctalia explicitly selected, then reloads Noctalia. It does not run
-the full installer.
+disabled and Noctalia explicitly selected, then reloads a running Noctalia 4.
+Noctalia 5 picks up the plugin source live. It does not run the full installer.
 
 ## AUR packages
 
 Packaging scaffolds live in `aur/shaula` and `aur/shaula-bin`.
 
 Both packages declare linked application libraries, JSON-GLib, `wl-clipboard`,
-and the desktop portal framework as hard dependencies. `grim`, Niri, and
-Quickshell are classified as optional integrations/capture implementations.
+and the desktop portal framework as hard dependencies. `grim`, Niri,
+Quickshell (Noctalia 4), and Noctalia 5 are classified as optional
+integrations/capture implementations.
 
 `shaula` builds from source for `x86_64` and `aarch64`. `shaula-bin` consumes
 the checked x86_64 or AArch64 release archive selected by makepkg. Both

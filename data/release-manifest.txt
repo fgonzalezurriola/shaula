@@ -49,3 +49,6 @@ share/icons/hicolor/scalable/actions/shaula-undo-symbolic.svg
 share/shaula/integrations/noctalia/shaula/manifest.json
 share/shaula/integrations/noctalia/shaula/BarWidget.qml
 share/shaula/integrations/noctalia/shaula/README.md
+share/shaula/integrations/noctalia-v5/shaula/plugin.toml
+share/shaula/integrations/noctalia-v5/shaula/widget.luau
+share/shaula/integrations/noctalia-v5/shaula/menu.luau

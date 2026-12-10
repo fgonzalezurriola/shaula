@@ -423,6 +423,13 @@ restart_noctalia_with_launcher() {
 restart_noctalia() {
   import_graphical_session_environment
 
+  # Noctalia 5 reloads plugin sources live. Restarting it through qs would
+  # start the Quickshell-based Noctalia 4 instead.
+  if have noctalia && noctalia msg plugins source list >/dev/null 2>&1; then
+    echo "Noctalia 5 picked up the plugin without a restart"
+    return 0
+  fi
+
   local launcher=""
   local previous_ids=""
   if have qs; then
@@ -451,7 +458,10 @@ restart_noctalia() {
     return 1
   fi
 
-  if [[ -n "${launcher}" ]]; then
+  if [[ -n "${launcher}" && -z "${previous_ids}" ]]; then
+    echo "skipped: Noctalia restart (no Noctalia 4 instance is running)"
+    return 0
+  elif [[ -n "${launcher}" ]]; then
     restart_noctalia_with_launcher "${launcher}"
   else
     echo "warning: could not restart Noctalia; missing noctalia.service and qs/quickshell" >&2
@@ -475,6 +485,7 @@ noctalia_load() {
   build
   echo "setup: Noctalia widget only"
   SHAULA_NOCTALIA_PLUGIN_SOURCE="${ROOT_DIR}/integrations/noctalia/shaula" \
+    SHAULA_NOCTALIA_V5_PLUGIN_SOURCE="${ROOT_DIR}/integrations/noctalia-v5" \
     "${SHAULA_BIN}" setup --no-niri --noctalia
   echo "reload: Noctalia"
   restart_noctalia || true

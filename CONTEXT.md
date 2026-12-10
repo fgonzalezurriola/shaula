@@ -1,16 +1,16 @@
 # Shaula Context
 
-Last updated: 2026-12-09
+Last updated: 2026-12-10
 
 ## Current release
 
-The current release is **v0.1.12**. The production application,
+The current release is **v0.1.13**. The production application,
 helpers, tests, packaging, and release workflows are implemented in C and built
 with Meson. The earlier v0.1.6 image-composition proposal is retained only as
 historical design input in `docs/plan-v0.1.6.md`; the bounded composition and
 expandable-canvas implementation is part of this release.
 
-The release notes are in `docs/release-v0.1.12.md`. The release procedure and AUR
+The release notes are in `docs/release-v0.1.13.md`. The release procedure and AUR
 finalization steps are in `docs/releasing.md`.
 
 ADR-0005 records the bounded expandable-canvas contracts for image composition.
@@ -132,9 +132,56 @@ GNOME shortcut persistence after a new login, and any of these on physical
 hardware. The screenshot permission was granted in the portal's permission store
 instead of through its dialog.
 
+Shells started outside the desktop session have no `WAYLAND_DISPLAY`: an agent
+host or terminal multiplexer launched before login, ssh, systemd services. On
+2026-12-10 the T3 Code terminal and its agents failed with
+`ERR_UNSUPPORTED_COMPOSITOR`, because T3 Code started 18 s before niri.
+`src/runtime/session_env.{c,h}` runs first in `main()` and fills the variables:
+
+- it takes `WAYLAND_DISPLAY` from `systemctl --user show-environment`, which
+  niri-session, GNOME, KDE and uwsm fill, together with `NIRI_SOCKET` and
+  `XDG_CURRENT_DESKTOP`/`XDG_SESSION_DESKTOP` when they are unset;
+- otherwise it uses the user's only live `wayland-*` socket in
+  `XDG_RUNTIME_DIR` (falling back to `/run/user/<uid>`), plus the matching
+  `niri.<display>.<pid>.sock`;
+- a socket counts only when this user owns it and it accepts a connection, so
+  stale sockets of crashed or nested compositors are skipped; with several live
+  sockets it does not guess;
+- an empty `WAYLAND_DISPLAY` or any `SHAULA_COMPOSITOR` disables it, which keeps
+  the QA override tests deterministic.
+
+`doctor --json` reports `.wayland.source` as `inherited`, `systemd` or
+`runtime_dir`. Checked from the T3 Code shell: both paths found `wayland-1`
+and skipped a stale `wayland-2`, and a headless fullscreen capture succeeded.
+The installer validates with the release binary, so `install.sh` from such a
+shell keeps failing until a release ships this.
+
 The overlay defines fallback accent colors, because plain GTK themes lack them
 and the Capture label was unreadable. `shaula setup` restores the Noctalia bar
 widget, with its position and options, from the newest settings backup.
+
+## Noctalia 5
+
+ADR-0006 records how setup integrates with Noctalia 5 (`src/config/noctalia_v5.c`,
+plugin in `integrations/noctalia-v5/shaula/`). Through v0.1.12, setup and
+`./dev` only knew Noctalia 4. On Noctalia 5 setup reported the integration as
+installed while Noctalia ignored the files it wrote, and `./dev dev-install`
+started Noctalia 4 next to the running Noctalia 5. The plugin started as a
+hand-made port in `~/.local/share/noctalia/plugins/shaula`; setup now moves
+such a copy to `~/.local/state/shaula/backups/`.
+
+Checked on 2026-12-10 with Noctalia 5.6.0, first in a nested niri with isolated
+XDG directories, then on the real session:
+
+- Install, a repeat install (unchanged), removal, a repeat removal, and
+  reinstallation to the saved bar position.
+- An existing `[widget.<name>]` alias counts as present, so the widget is not
+  added twice.
+- A stopped Noctalia is skipped.
+- `~/.config/noctalia/config.toml` stays unchanged.
+
+The menu panel was not opened in the nested session, because `noctalia msg
+plugin` needs an `onIpc` callback. Its Luau is unchanged from the hand-made port.
 
 ## Capture latency and overlay targeting
 
@@ -446,7 +493,8 @@ workflow replaces those markers only in writable AUR clones before pushing.
 - `./dev install` is the canonical complete local development install. It builds
   the checkout, installs all application payload and integrations, accepts the
   installer prompt automatically, enables the recommended `Ctrl+Shift+1–4`
-  shortcuts by default, and reloads Noctalia when present. `--no-shortcuts` is
+  shortcuts by default, and reloads Noctalia 4 when it is running (Noctalia 5
+  picks up the plugin live). `--no-shortcuts` is
   the explicit opt-out; the removed `--niri-keybinds` alias is not supported.
   Re-enabling shortcuts also repairs managed Niri blocks that reference an old
   executable location.
@@ -563,11 +611,11 @@ Live Niri validation:
 
 GNOME and KDE interactive portal/graphical validation on real desktops is **not
 checked for the current implementation**; see Wayland compatibility for what a
-headless session covered. v0.1.12 ships without claiming those journeys passed.
+headless session covered. v0.1.13 ships without claiming those journeys passed.
 
 ## Release boundary
 
-The `v0.1.12` release commit and tag publish the completed work described above.
+The `v0.1.13` release commit and tag publish the completed work described above.
 The release workflow gates publication on optimized x86_64 and QEMU-backed
-AArch64 archives. GNOME and KDE portal journeys remain unvalidated, and v0.1.12
+AArch64 archives. GNOME and KDE portal journeys remain unvalidated, and v0.1.13
 does not claim that they passed.

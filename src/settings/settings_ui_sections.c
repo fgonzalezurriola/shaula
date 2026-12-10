@@ -374,27 +374,9 @@ void shaula_settings_ui_append_preference_sections(ShaulaSettingsUi *ui,
   update_dynamic_controls(ui);
 }
 
-static char *noctalia_plugin_marker_path(void) {
-  const char *xdg = g_getenv("XDG_CONFIG_HOME");
-  g_autofree char *root = NULL;
-  if (xdg != NULL && xdg[0] != '\0')
-    root = g_strdup(xdg);
-  else {
-    const char *home = g_getenv("HOME");
-    if (home != NULL && home[0] != '\0')
-      root = g_build_filename(home, ".config", NULL);
-  }
-  return root != NULL
-             ? g_build_filename(root, "noctalia", "plugins", "shaula",
-                                ".shaula-managed", NULL)
-             : NULL;
-}
-
 void shaula_settings_ui_refresh_noctalia_status(ShaulaSettingsUi *ui) {
   const gboolean detected = shaula_noctalia_detected();
-  g_autofree char *marker = noctalia_plugin_marker_path();
-  const gboolean installed =
-      marker != NULL && g_file_test(marker, G_FILE_TEST_IS_REGULAR);
+  const gboolean installed = detected && shaula_noctalia_installed();
   if (ui->noctalia_status_label != NULL)
     gtk_label_set_text(GTK_LABEL(ui->noctalia_status_label),
                        installed ? "Installed"
@@ -414,7 +396,7 @@ static void on_noctalia_install_clicked(GtkButton *button, gpointer data) {
   ShaulaNoctaliaStatus status =
       shaula_noctalia_install(source, FALSE, &result);
   if (status != SHAULA_NOCTALIA_STATUS_OK)
-    shaula_settings_ui_set_status(ui, shaula_noctalia_status_token(status),
+    shaula_settings_ui_set_status(ui, shaula_noctalia_status_message(status),
                                   TRUE);
   else
     shaula_settings_ui_set_status(
@@ -433,7 +415,7 @@ static void on_noctalia_remove_clicked(GtkButton *button, gpointer data) {
   ShaulaNoctaliaStatus status = shaula_noctalia_remove(FALSE, &result);
   if (status != SHAULA_NOCTALIA_STATUS_OK &&
       status != SHAULA_NOCTALIA_STATUS_NOT_DETECTED)
-    shaula_settings_ui_set_status(ui, shaula_noctalia_status_token(status),
+    shaula_settings_ui_set_status(ui, shaula_noctalia_status_message(status),
                                   TRUE);
   else
     shaula_settings_ui_set_status(

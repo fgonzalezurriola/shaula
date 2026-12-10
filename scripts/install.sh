@@ -30,7 +30,7 @@ fi
 usage() {
   cat <<'EOF'
 Usage: scripts/install.sh [options]
-       scripts/install.sh v0.1.12
+       scripts/install.sh v0.1.13
 
 Install Shaula for the current user. The installer verifies the complete release
 payload and a working Wayland capture route before changing user files. It never
@@ -345,6 +345,7 @@ uninstall_payload() {
     done
     remove_path "${XDG_DATA_HOME}/applications/shaula.desktop"
     remove_path "${XDG_DATA_HOME}/shaula/integrations/noctalia/shaula"
+    remove_path "${XDG_DATA_HOME}/shaula/integrations/noctalia-v5/shaula"
   fi
   # Releases up to v0.1.10 shipped this helper; newer manifests do not list it.
   retired_provider="${XDG_BIN_HOME}/shaula-clipboard-provider"

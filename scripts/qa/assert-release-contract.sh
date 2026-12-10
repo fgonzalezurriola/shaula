@@ -34,6 +34,8 @@ grep -Fq "scripts/install.sh ${expected_tag}" \
   "${SOURCE_ROOT}/scripts/install.sh"
 jq -e --arg version "${version}" '.version == $version' \
   "${SOURCE_ROOT}/integrations/noctalia/shaula/manifest.json" >/dev/null
+grep -Fqx "version = \"${version}\"" \
+  "${SOURCE_ROOT}/integrations/noctalia-v5/shaula/plugin.toml"
 
 for package in shaula shaula-bin; do
   package_root="${SOURCE_ROOT}/aur/${package}"

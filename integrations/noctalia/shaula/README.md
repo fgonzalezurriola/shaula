@@ -1,6 +1,7 @@
-# Shaula Noctalia Bar Widget
+# Shaula Noctalia 4 Bar Widget
 
-Minimal optional Noctalia Shell plugin for Shaula.
+Minimal optional plugin for the Quickshell-based Noctalia 4. Noctalia 5 uses
+the Luau plugin in `../noctalia-v5/shaula/` instead.
 
 ## Behavior
 
@@ -22,3 +23,12 @@ If the installer could not safely edit Noctalia config, copy this directory to:
 ```
 
 Then enable the `shaula` plugin in Noctalia's plugin settings and add `plugin:shaula` to a bar section if Noctalia does not add it automatically.
+
+On Noctalia 5, run `shaula setup --noctalia` while Noctalia is running, or:
+
+```sh
+noctalia msg plugins source add shaula path /usr/share/shaula/integrations/noctalia-v5
+noctalia msg plugins enable fgonzalezurriola/shaula
+```
+
+Then add the Shaula widget to a bar from Noctalia's Settings.

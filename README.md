@@ -29,8 +29,8 @@ everywhere.
 
 ## Current release
 
-The latest stable release is **v0.1.12**. See
-[`docs/release-v0.1.12.md`](docs/release-v0.1.12.md) for that release's highlights
+The latest stable release is **v0.1.13**. See
+[`docs/release-v0.1.13.md`](docs/release-v0.1.13.md) for that release's highlights
 and validation notes.
 
 ## Installation
@@ -180,6 +180,11 @@ shaula setup --niri
 shaula setup --noctalia
 shaula setup --remove
 ```
+
+`--noctalia` supports Noctalia 4 and 5. On Noctalia 5 it registers Shaula's
+plugin as a plugin source, enables it, and adds the camera button to the bar
+through `noctalia msg`, so Noctalia must be running. It never edits your
+`~/.config/noctalia` files.
 
 Declining shortcuts is remembered. Shortcut setup and removal are idempotent and
 symmetrical. If the XDG GlobalShortcuts portal is unavailable, setup falls back

@@ -319,6 +319,17 @@ static gboolean setup_noctalia(const SetupOptions *options) {
     shaula_noctalia_result_clear(&result);
     return TRUE;
   }
+  /* Noctalia 5 changes go through its IPC, so a stopped shell is a skip. */
+  if (status == SHAULA_NOCTALIA_STATUS_NOT_RUNNING) {
+    setup_status("skipped", "Noctalia integration",
+                 options->remove
+                     ? "Noctalia is not running; start it, then run "
+                       "shaula setup --remove --noctalia"
+                     : "Noctalia is not running; start it, then run "
+                       "shaula setup --noctalia");
+    shaula_noctalia_result_clear(&result);
+    return TRUE;
+  }
   if (status != SHAULA_NOCTALIA_STATUS_OK) {
     setup_status("failed", "Noctalia integration",
                  shaula_noctalia_status_token(status));
@@ -331,6 +342,9 @@ static gboolean setup_noctalia(const SetupOptions *options) {
                           : (options->remove ? "removed" : "installed"))
                    : "unchanged",
                "Noctalia integration", result.plugin_dir);
+  if (result.local_copy_backup != NULL)
+    setup_status(options->dry_run ? "would-move" : "moved",
+                 "hand-placed Noctalia plugin copy", result.local_copy_backup);
   if (result.plugins_json_skipped)
     setup_status("skipped", "Noctalia plugins.json", "file not present");
   if (result.settings_json_skipped)

@@ -1,0 +1,31 @@
+# Noctalia 5 bar widget for Shaula. `shaula setup --noctalia` registers the
+# directory that contains this one as the "shaula" plugin source, so package
+# upgrades update the plugin in place. Every action runs the Shaula CLI.
+# Noctalia 4 uses ../../noctalia/shaula instead.
+
+id = "fgonzalezurriola/shaula"
+name = "Shaula"
+version = "0.1.13"
+# Level 42 (Noctalia 5.4) added height = "content" and max_height for panels.
+plugin_api = 42
+author = "fgonzalezurriola"
+license = "MIT"
+icon = "camera"
+description = "Bar button for Shaula screenshots: capture modes, settings, and the screenshots folder."
+dependencies = ["shaula"]
+
+[[widget]]
+id = "widget"
+entry = "widget.luau"
+
+# Bar widgets cannot open a native context menu, so the menu is a small panel
+# attached to the bar.
+[[panel]]
+id = "menu"
+entry = "menu.luau"
+width = 250
+height = "content"
+max_height = 420
+placement = "attached"
+position = "auto"
+open_near_click = true

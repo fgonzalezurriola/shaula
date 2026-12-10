@@ -11,6 +11,7 @@ shaula_runtime_c = static_library(
     'process_exec.c',
     'save_destination.c',
     'recent_captures.c',
+    'session_env.c',
   ],
   include_directories: shaula_runtime_include,
   dependencies: glib_dep,

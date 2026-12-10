@@ -1,6 +1,7 @@
 #include "capture/command.h"
 #include "commands/commands.h"
 #include "commands/support.h"
+#include "runtime/session_env.h"
 
 #include <glib.h>
 
@@ -41,6 +42,9 @@ static const ShaulaCommandFamily COMMAND_FAMILIES[] = {
 };
 
 int main(int argc, char **argv) {
+  /* Before anything else: it calls setenv() and must precede every thread. */
+  shaula_session_env_adopt();
+
   if (argc < 2) {
     char *launch_argv[] = {argv[0], "launch", NULL};
     return shaula_launch_command_run(2, launch_argv);

@@ -1,10 +1,12 @@
 #include "noctalia_managed.h"
 
+#include "noctalia_v5.h"
 #include "runtime/helper_resolution.h"
 
 #include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -45,10 +47,11 @@ void shaula_noctalia_result_clear(ShaulaNoctaliaResult *result) {
   if (result == NULL)
     return;
   g_clear_pointer(&result->plugin_dir, g_free);
+  g_clear_pointer(&result->local_copy_backup, g_free);
   *result = (ShaulaNoctaliaResult){0};
 }
 
-char *shaula_noctalia_plugin_source_resolve(void) {
+static char *v4_plugin_source_resolve(void) {
   const char *override = g_getenv("SHAULA_NOCTALIA_PLUGIN_SOURCE");
   if (source_valid(override))
     return g_strdup(override);
@@ -71,7 +74,7 @@ char *shaula_noctalia_plugin_source_resolve(void) {
   return NULL;
 }
 
-gboolean shaula_noctalia_detected(void) {
+static gboolean v4_detected(void) {
   g_autofree char *directory = noctalia_dir();
   if (directory == NULL)
     return FALSE;
@@ -82,6 +85,61 @@ gboolean shaula_noctalia_detected(void) {
   return g_file_test(directory, G_FILE_TEST_IS_DIR) ||
          g_file_test(plugins, G_FILE_TEST_EXISTS) ||
          g_file_test(settings, G_FILE_TEST_EXISTS);
+}
+
+/* Noctalia 4 runs as `qs -c noctalia-shell` (or quickshell). */
+static gboolean v4_running(void) {
+  g_autoptr(GDir) proc = g_dir_open("/proc", 0, NULL);
+  const char *name = NULL;
+  while (proc != NULL && (name = g_dir_read_name(proc)) != NULL) {
+    if (!g_ascii_isdigit(name[0]))
+      continue;
+    g_autofree char *process = g_build_filename("/proc", name, NULL);
+    GStatBuf info;
+    if (g_stat(process, &info) != 0 || info.st_uid != getuid())
+      continue;
+    g_autofree char *cmdline_path =
+        g_build_filename(process, "cmdline", NULL);
+    g_autofree char *cmdline = NULL;
+    gsize length = 0U;
+    if (!g_file_get_contents(cmdline_path, &cmdline, &length, NULL) ||
+        length == 0U)
+      continue;
+    g_autofree char *program = g_path_get_basename(cmdline);
+    if (!g_str_equal(program, "qs") && !g_str_equal(program, "quickshell"))
+      continue;
+    for (gsize offset = 0U; offset < length;
+         offset += strlen(cmdline + offset) + 1U) {
+      if (strstr(cmdline + offset, "noctalia-shell") != NULL)
+        return TRUE;
+    }
+  }
+  return FALSE;
+}
+
+int shaula_noctalia_version(void) {
+  const char *forced = g_getenv("SHAULA_NOCTALIA_VERSION");
+  if (g_strcmp0(forced, "4") == 0)
+    return v4_detected() ? 4 : 0;
+  if (g_strcmp0(forced, "5") == 0)
+    return shaula_noctalia_v5_available() ? 5 : 0;
+  const gboolean v5 = shaula_noctalia_v5_available();
+  if (v5 && shaula_noctalia_v5_running())
+    return 5;
+  if (v4_detected() && v4_running())
+    return 4;
+  if (v5)
+    return 5;
+  return v4_detected() ? 4 : 0;
+}
+
+gboolean shaula_noctalia_detected(void) {
+  return shaula_noctalia_version() != 0;
+}
+
+char *shaula_noctalia_plugin_source_resolve(void) {
+  return shaula_noctalia_version() == 5 ? shaula_noctalia_v5_source_resolve()
+                                         : v4_plugin_source_resolve();
 }
 
 static gboolean remove_tree(const char *path) {
@@ -479,9 +537,10 @@ static ShaulaNoctaliaStatus initialize_result(ShaulaNoctaliaResult *result,
   g_autofree char *directory = noctalia_dir();
   if (directory == NULL)
     return SHAULA_NOCTALIA_STATUS_NOT_DETECTED;
-  result->detected = shaula_noctalia_detected();
+  result->detected = v4_detected();
   if (!result->detected)
     return SHAULA_NOCTALIA_STATUS_NOT_DETECTED;
+  result->version = 4;
   result->plugin_dir =
       g_build_filename(directory, "plugins", "shaula", NULL);
   *out_plugins_json = g_build_filename(directory, "plugins.json", NULL);
@@ -490,9 +549,9 @@ static ShaulaNoctaliaStatus initialize_result(ShaulaNoctaliaResult *result,
   return SHAULA_NOCTALIA_STATUS_OK;
 }
 
-ShaulaNoctaliaStatus
-shaula_noctalia_install(const char *source_dir, gboolean dry_run,
-                         ShaulaNoctaliaResult *result) {
+static ShaulaNoctaliaStatus v4_install(const char *source_dir,
+                                       gboolean dry_run,
+                                       ShaulaNoctaliaResult *result) {
   g_autofree char *directory = NULL;
   g_autofree char *plugins_json = NULL;
   g_autofree char *settings_json = NULL;
@@ -537,8 +596,8 @@ shaula_noctalia_install(const char *source_dir, gboolean dry_run,
   return SHAULA_NOCTALIA_STATUS_OK;
 }
 
-ShaulaNoctaliaStatus shaula_noctalia_remove(gboolean dry_run,
-                                            ShaulaNoctaliaResult *result) {
+static ShaulaNoctaliaStatus v4_remove(gboolean dry_run,
+                                      ShaulaNoctaliaResult *result) {
   g_autofree char *directory = NULL;
   g_autofree char *plugins_json = NULL;
   g_autofree char *settings_json = NULL;
@@ -578,6 +637,74 @@ ShaulaNoctaliaStatus shaula_noctalia_remove(gboolean dry_run,
   return SHAULA_NOCTALIA_STATUS_OK;
 }
 
+static gboolean v4_installed(void) {
+  g_autofree char *directory = noctalia_dir();
+  g_autofree char *marker =
+      directory != NULL ? g_build_filename(directory, "plugins", "shaula",
+                                           ".shaula-managed", NULL)
+                        : NULL;
+  return marker != NULL && g_file_test(marker, G_FILE_TEST_IS_REGULAR);
+}
+
+ShaulaNoctaliaStatus
+shaula_noctalia_install(const char *source_dir, gboolean dry_run,
+                         ShaulaNoctaliaResult *result) {
+  switch (shaula_noctalia_version()) {
+  case 5:
+    return shaula_noctalia_v5_install(source_dir, dry_run, result);
+  case 4:
+    return v4_install(source_dir, dry_run, result);
+  default:
+    *result = (ShaulaNoctaliaResult){0};
+    return SHAULA_NOCTALIA_STATUS_NOT_DETECTED;
+  }
+}
+
+ShaulaNoctaliaStatus shaula_noctalia_remove(gboolean dry_run,
+                                            ShaulaNoctaliaResult *result) {
+  switch (shaula_noctalia_version()) {
+  case 5:
+    return shaula_noctalia_v5_remove(dry_run, result);
+  case 4:
+    return v4_remove(dry_run, result);
+  default:
+    *result = (ShaulaNoctaliaResult){0};
+    return SHAULA_NOCTALIA_STATUS_NOT_DETECTED;
+  }
+}
+
+gboolean shaula_noctalia_installed(void) {
+  switch (shaula_noctalia_version()) {
+  case 5:
+    return shaula_noctalia_v5_installed();
+  case 4:
+    return v4_installed();
+  default:
+    return FALSE;
+  }
+}
+
+const char *shaula_noctalia_status_message(ShaulaNoctaliaStatus status) {
+  switch (status) {
+  case SHAULA_NOCTALIA_STATUS_OK:
+    return "Done.";
+  case SHAULA_NOCTALIA_STATUS_NOT_DETECTED:
+    return "Noctalia is not installed.";
+  case SHAULA_NOCTALIA_STATUS_SOURCE_UNAVAILABLE:
+    return "The Shaula plugin files are missing from this installation.";
+  case SHAULA_NOCTALIA_STATUS_INVALID_STATE:
+    return "Noctalia's settings could not be read, so they were left alone.";
+  case SHAULA_NOCTALIA_STATUS_UNMANAGED_PLUGIN:
+    return "A Shaula plugin that Shaula did not install is in the way.";
+  case SHAULA_NOCTALIA_STATUS_NOT_RUNNING:
+    return "Start Noctalia, then try again.";
+  case SHAULA_NOCTALIA_STATUS_IPC_FAILED:
+    return "Noctalia rejected the change.";
+  default:
+    return "The Noctalia integration could not be changed.";
+  }
+}
+
 const char *shaula_noctalia_status_token(ShaulaNoctaliaStatus status) {
   switch (status) {
   case SHAULA_NOCTALIA_STATUS_OK:
@@ -592,6 +719,10 @@ const char *shaula_noctalia_status_token(ShaulaNoctaliaStatus status) {
     return "unmanaged_plugin";
   case SHAULA_NOCTALIA_STATUS_IO_FAILED:
     return "io_failed";
+  case SHAULA_NOCTALIA_STATUS_NOT_RUNNING:
+    return "noctalia_not_running";
+  case SHAULA_NOCTALIA_STATUS_IPC_FAILED:
+    return "noctalia_ipc_failed";
   default:
     return "unknown";
   }
