@@ -1,0 +1,24 @@
+namespace shaula.cli
+
+/// Plays the capture effect around `at`, or over the whole screen without it.
+/// Both parts run on their own: a capture neither waits for them nor fails
+/// with them. Captures made for a program stay silent, and so do the stand-ins
+/// of the contract scripts.
+fn strike(p: Plan, c: shaula.Config, at: Option<shaula.Area>) needs { Host } {
+    if p.headless || p.quiet || shaula.var("SHAULA_RUNTIME_CAPTURE_HELPER") is .Some(_) { return }
+    if c.effect_sound { play(if at is .Some(_) { "snipe.ogg" } else { "salvo.ogg" }) }
+    if !c.effect_visual || shaula.var("SHAULA_OVERLAY_HELPER_BIN") is .Some(_) { return }
+    let argv: Vec<str> = [shaula.helper("SHAULA_OVERLAY_HELPER_BIN", "shaula-overlay"), "--strike"]
+    argv.push(if at is .Some(a) { a.text() } else { "screen" })
+    if p.output_name is .Some(name) { argv.push(name.clone()) }
+    let _ = shaula.launch(argv, [])
+}
+
+/// PipeWire's and PulseAudio's players both read Ogg. Without either the
+/// capture is just silent.
+priv fn play(name: str) needs { Host } {
+    let own = std.path.join(shaula.parent(shaula.self_path() ?? ""), "../share/shaula/sounds")
+    let file = std.path.join(if shaula.is_dir(own) { own } else { shaula.absolute("data/sounds") }, name)
+    let player = shaula.find_tool("pw-play", []) ?? shaula.find_tool("paplay", []) ?? { return }
+    if shaula.is_file(file) { let _ = shaula.launch([player, file], []) }
+}

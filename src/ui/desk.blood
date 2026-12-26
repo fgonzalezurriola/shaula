@@ -65,6 +65,11 @@ fn heard_close(o: Obj, mut r: Ring) -> i32 {
     r.push(o, .Close, 0, 0, 0.0, 0.0)
     1
 }
+/// One waiting frame is enough: a slow drawing must not leave a queue of them.
+fn heard_frame(o: Obj, _clock: u64, mut r: Ring) -> i32 {
+    if r.tail == r.head { r.push(o, .Plain, 0, 0, 0.0, 0.0) }
+    1
+}
 fn heard_time(mut r: Ring) -> i32 {
     r.head += 0
     0
@@ -335,6 +340,12 @@ pub fn Desk.claim<A>(d: Desk<A>, chords: [u64]) needs { std.Unsafe } { d.core.cl
 pub fn Desk.watch<A>(mut d: Desk<A>, o: Obj, move act: A) {
     d.core.canvas = .Some(o)
     d.canvas_act = .Some(act)
+}
+
+/// Reports every frame the screen is about to take from a widget.
+pub fn Desk.ticks<A>(mut d: Desk<A>, w: Obj, move act: A) needs { Gtk } {
+    d.bind(w.at, move act)
+    let _ = Gtk.ticks(w, heard_frame, d.core.ring, 0)
 }
 
 pub fn Desk.after<A>(mut d: Desk<A>, ms: u32, move act: A) needs { Gtk } {

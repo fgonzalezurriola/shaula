@@ -4,11 +4,12 @@ Last updated: 2026-12-26
 
 ## Current release
 
-The current release is **v0.1.13**, written in C on `master`. This is the
-`blood` branch, an unreleased rewrite of the same version in Blood; see the next
-section. The earlier v0.1.6 image-composition proposal is retained only as
-historical design input in `docs/plan-v0.1.6.md`; the bounded composition and
-expandable-canvas implementation is part of this release.
+The current release is **v0.1.13**, written in C on `master`. This branch,
+`shaula-magic`, adds the capture effect on top of `blood`, an unreleased rewrite
+of the same version in Blood; see the next two sections. The earlier v0.1.6
+image-composition proposal is retained only as historical design input in
+`docs/plan-v0.1.6.md`; the bounded composition and expandable-canvas
+implementation is part of this release.
 
 The release notes are in `docs/release-v0.1.13.md`. The release procedure and AUR
 finalization steps are in `docs/releasing.md`.
@@ -69,6 +70,24 @@ coding rules.
   output, launcher, Settings, and Preview tools (all 13 scenes).
 - Not run: the CI and release workflows, the AArch64 build, GNOME, KDE, and
   daily use in a real session.
+
+## Capture effect (branch `shaula-magic`)
+
+After a capture Shaula plays the attack of the character it shares its name
+with, Shaula from Re:Zero: a magic circle opens, a line of mana ties it to the
+target, and a needle of light follows the line and lands in orange and lavender
+stars. An area gets one shot, and a whole screen or a window gets a salvo of
+five. The drawing and the sounds are made from scratch; no art or audio of the
+series is in the repository.
+
+- `src/cli/effect.blood` starts it, `src/overlay/strike.blood` draws it, and
+  `scripts/make-sounds.py` makes `data/sounds/*.ogg`. The script and the drawing
+  share the same times (`FIRE`, `LAND`, `GAP`), so change both together.
+- It must never reach an image: it starts after the pixels are taken, and the
+  next capture ends one that is still playing (`shaula.stop_effect`).
+- `[effects] visual` and `sound` turn it off, as do the two switches in Settings.
+  `--headless` captures and the contract scripts never play it.
+- The C version and older builds refuse a configuration with `[effects]`.
 
 ## CLI and agent contract
 

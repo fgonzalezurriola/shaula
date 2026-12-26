@@ -202,6 +202,7 @@ fn run_capture(mut p: Plan, c: shaula.Config, loud: bool) needs { Host } fails {
         .Busy => { fail stop(p.command, "ERR_CAPTURE_IN_PROGRESS", "another capture is already in progress") }
         .Failed => { fail stop(p.command, "ERR_OUTPUT_PATH_INVALID", "capture runtime state is unavailable") }
     }
+    shaula.stop_effect()
     let got = try take(mut p, c, r, given)
     std.sys.close_quiet(move lock)
     match got {
@@ -228,12 +229,16 @@ fn take(mut p: Plan, c: shaula.Config, r: shaula.Runtime, given: Option<shaula.A
         if spot is .Some(g) { drop_frame(g) }
         return .None
     }
+    // A frozen frame already holds the picture, so its effect can start now.
+    let still = spot is .Some(g) && g.frame is .Some(_)
+    if still && spot is .Some(g) { strike(p, c, .Some(g.at)) }
     let shot = try shoot(p, c, r, spot)
     if spot is .Some(g) { drop_frame(g) }
     let shot = match shot {
         .Ok(s) => s.clone()
         .Err(s) => { fail s.clone() }
     }
+    if !still { strike(p, c, if spot is .Some(g) { .Some(g.at) } else { .None }) }
     // An explicit region is a program's; `previous-area` belongs to the user.
     if spot is .Some(g) && given is .None { let _ = shaula.remember_area(g.at) }
     if p.copy {

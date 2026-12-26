@@ -376,6 +376,7 @@ uninstall_payload() {
       remove_path "${XDG_BIN_HOME}/${binary}"
     done
     remove_path "${XDG_DATA_HOME}/applications/shaula.desktop"
+    remove_path "${XDG_DATA_HOME}/shaula/sounds"
     remove_path "${XDG_DATA_HOME}/shaula/integrations/noctalia/shaula"
     remove_path "${XDG_DATA_HOME}/shaula/integrations/noctalia-v5/shaula"
   fi

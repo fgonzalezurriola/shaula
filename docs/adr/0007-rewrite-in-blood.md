@@ -107,5 +107,7 @@ full toolbar. The tests cover less than the C ones did.
 
 ## Returning to C
 
-`master` keeps the C version. Nothing on disk changed format, so both versions
-read the same configuration, history, and state.
+`master` keeps the C version. Both versions read the same configuration, history,
+and state, with one exception: the `[effects]` section, which Settings and
+`shaula config save` write since the capture effect was added. The C version
+refuses a file with it (`ERR_CONFIG_INVALID`), so delete that section first.

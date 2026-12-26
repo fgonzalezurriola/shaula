@@ -14,11 +14,24 @@ pub struct Extents { pub x_bearing: f64, pub y_bearing: f64, pub w: f64, pub h: 
 /// Records a drawing and hands it to a picture widget, which replays it at
 /// the screen's own resolution. No draw callback is involved.
 @inline pub fn draw(picture: Obj, w: i32, h: i32, f: Pen -> ()) needs { Gtk } {
-    let area = Box4 { x: 0.0, y: 0.0, w: w.to_f32(), h: h.to_f32() }
     let s = Gtk.snapshot()
-    let p = Gtk.snapshot_cairo(s, area)
+    let p = Gtk.snapshot_cairo(s, Box4 { x: 0.0, y: 0.0, w: w.to_f32(), h: h.to_f32() })
     f(p)
     Gtk.pen_free(p)
+    s.shown_in(picture, w, h)
+}
+
+/// One piece of a drawing that started with `Gtk.snapshot`. GTK repaints only
+/// the pieces that changed, so an animation has to keep them small. Nothing
+/// shows outside the piece.
+@inline pub fn Obj.part(s: Obj, x: f64, y: f64, w: f64, h: f64, f: Pen -> ()) needs { Gtk } {
+    let p = Gtk.snapshot_cairo(s, Box4 { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() })
+    f(p)
+    Gtk.pen_free(p)
+}
+
+/// Ends the drawing and puts it in the picture widget.
+pub fn Obj.shown_in(s: Obj, picture: Obj, w: i32, h: i32) needs { Gtk } {
     let size = Box4 { x: w.to_f32(), y: h.to_f32(), w: 0.0, h: 0.0 }
     let paint = Gtk.snapshot_done(s, size)
     Gtk.picture_show(picture, paint)

@@ -1,0 +1,27 @@
+namespace shaula
+
+/// Marks the capture effect as on screen until the descriptor closes, with the
+/// process id inside. `.None` when another one is still playing.
+pub fn claim_effect() -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Fs } {
+    let path = runtime_path("effect.lock")
+    if (try make_dirs(parent(path), 0o700)) is .Err(_) { return .None }
+    let .Ok(fd) = (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 0o600)) else { return .None }
+    let held = (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) is .Ok(_)
+    // Padded, so a shorter id never leaves digits of the last one behind.
+    if held && (try std.sys.Fs.write_at(fd, 0, "${std.os.current_pid()}          ")) is .Ok(_) { return .Some(move fd) }
+    std.sys.close_quiet(move fd)
+    .None
+}
+
+/// Ends an effect that is still playing, so it never shows in the next picture.
+/// The lock proves that the id in the file is the effect's and not a reused one.
+pub fn stop_effect() needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Ok(fd) = (try std.sys.Fs.open(runtime_path("effect.lock"), .ReadWriteNoFollow)) else { return }
+    if (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) is .Err(e) && e.kind is .WouldBlock {
+        let text = std.sys.Fs.read_text(runtime_path("effect.lock")) ?? ""
+        if size32(text.trim()) is .Some(pid) && (try std.sys.Process.kill(pid.to_u64(), 15)) is .Ok(_) {
+            let _ = try std.sys.Fs.lock(fd, .Exclusive)
+        }
+    }
+    std.sys.close_quiet(move fd)
+}

@@ -30,6 +30,8 @@ pub struct Config {
     pub notify_success: bool = true
     pub notify_errors: bool = true
     pub notify_thumbnails: bool = true
+    pub effect_visual: bool = true
+    pub effect_sound: bool = true
     pub window_mode: str = "floating"
     pub focused: bool = true
     pub close_on_save: bool = true
@@ -52,7 +54,7 @@ pub fn Config.for_mode(c: Config, m: Mode) -> After { c.after[m.index()] }
 /// Every key in the order the file has them, and the `config save` flag that
 /// sets it. Reading, writing and the flags all go through this table, so a
 /// key cannot exist in only one of them.
-priv const KEYS: [(str, str); 27] = [
+priv const KEYS: [(str, str); 29] = [
     ("capture.region_capture_mode", "--region-mode")
     ("capture.after.save_folder", "--save-folder")
     ("capture.after.filename_template", "--filename-template")
@@ -71,6 +73,8 @@ priv const KEYS: [(str, str); 27] = [
     ("notifications.success", "--notifications-success")
     ("notifications.errors", "--notifications-errors")
     ("notifications.thumbnails", "--notifications-thumbnails")
+    ("effects.visual", "--effects-visual")
+    ("effects.sound", "--effects-sound")
     ("preview.window.mode", "--preview-mode")
     ("preview.window.focused", "--focused")
     ("preview.window.close_preview_on_save", "--close-preview-on-save")
@@ -161,6 +165,8 @@ pub fn Config.put(mut c: Config, path: str, raw: str) -> bool {
         "notifications.success" => { let .Some(v) = on else { return false }; c.notify_success = v }
         "notifications.errors" => { let .Some(v) = on else { return false }; c.notify_errors = v }
         "notifications.thumbnails" => { let .Some(v) = on else { return false }; c.notify_thumbnails = v }
+        "effects.visual" => { let .Some(v) = on else { return false }; c.effect_visual = v }
+        "effects.sound" => { let .Some(v) = on else { return false }; c.effect_sound = v }
         "preview.window.focused" => { let .Some(v) = on else { return false }; c.focused = v }
         "preview.window.close_preview_on_save" => { let .Some(v) = on else { return false }; c.close_on_save = v }
         _ => { return false }
@@ -195,6 +201,8 @@ pub fn Config.at(c: Config, path: str) -> Option<str> {
         "notifications.success" => .Some("${c.notify_success}")
         "notifications.errors" => .Some("${c.notify_errors}")
         "notifications.thumbnails" => .Some("${c.notify_thumbnails}")
+        "effects.visual" => .Some("${c.effect_visual}")
+        "effects.sound" => .Some("${c.effect_sound}")
         "preview.window.focused" => .Some("${c.focused}")
         "preview.window.close_preview_on_save" => .Some("${c.close_on_save}")
         _ => .None
@@ -403,6 +411,7 @@ pub fn Config.json(c: Config) -> str {
     Obj.new()
         .raw("capture", with_section(Obj.new(), c, "capture").raw("after", after.end()).end())
         .raw("notifications", with_section(Obj.new(), c, "notifications").end())
+        .raw("effects", with_section(Obj.new(), c, "effects").end())
         .raw("preview", Obj.new().raw("window", window.end()).end())
         .end()
 }

@@ -23,6 +23,8 @@ pub extern service Gtk {
     fn now_us() -> i64 = "g_get_monotonic_time"
     fn wake(ms: u32, cb: fn(mut Ring) -> i32, data: u64) -> u32 = "g_timeout_add"
     fn unref(o: Obj) = "g_object_unref"
+    /// Runs before every frame of the widget, for as long as it returns 1.
+    fn ticks(w: Obj, cb: fn(Obj, u64, mut Ring) -> i32, data: u64, gone: u64) -> u32 = "gtk_widget_add_tick_callback"
 
     fn on_plain(o: Obj, name: std.ffi.CStr, cb: fn(Obj, mut Ring) -> (), data: u64, gone: u64, flags: u32) -> u64 = "g_signal_connect_data"
     fn on_point(o: Obj, name: std.ffi.CStr, cb: fn(Obj, f64, f64, mut Ring) -> (), data: u64, gone: u64, flags: u32) -> u64 = "g_signal_connect_data"
@@ -224,6 +226,9 @@ pub extern service Gtk {
     fn monitor_name(m: Obj) -> Option<std.ffi.CStr> = "gdk_monitor_get_connector"
     fn monitor_box(m: Obj, mut c: Cells) = "gdk_monitor_get_geometry"
     fn surface(w: Obj) -> Obj = "gtk_native_get_surface"
+    fn surface_input(s: Obj, area: u64) = "gdk_surface_set_input_region"
+    fn no_area() -> u64 = "cairo_region_create"
+    fn area_free(area: u64) = "cairo_region_destroy"
     fn monitor_at(d: Obj, surface: Obj) -> Obj = "gdk_display_get_monitor_at_surface"
 
     fn snapshot() -> Obj = "gtk_snapshot_new"
@@ -263,6 +268,7 @@ pub extern service Gtk {
     fn fill(p: Pen) = "cairo_fill"
     fn fill_keep(p: Pen) = "cairo_fill_preserve"
     fn stroke(p: Pen) = "cairo_stroke"
+    fn stroke_keep(p: Pen) = "cairo_stroke_preserve"
     fn clip(p: Pen) = "cairo_clip"
     fn line_width(p: Pen, w: f64) = "cairo_set_line_width"
     fn dash(p: Pen, @ptr d: [f64], n: i32, at: f64) = "cairo_set_dash"
@@ -281,6 +287,11 @@ pub extern service Gtk {
     fn join(p: Pen, kind: u32) = "cairo_set_line_join"
     fn translate(p: Pen, x: f64, y: f64) = "cairo_translate"
     fn scale(p: Pen, x: f64, y: f64) = "cairo_scale"
+    fn rotate(p: Pen, angle: f64) = "cairo_rotate"
+    fn radial(x: f64, y: f64, r: f64, to_x: f64, to_y: f64, to_r: f64) -> u64 = "cairo_pattern_create_radial"
+    fn stop(pattern: u64, at: f64, r: f64, g: f64, b: f64, a: f64) = "cairo_pattern_add_color_stop_rgba"
+    fn source(p: Pen, pattern: u64) = "cairo_set_source"
+    fn pattern_free(pattern: u64) = "cairo_pattern_destroy"
     fn fill_rule(p: Pen, kind: u32) = "cairo_set_fill_rule"
     fn operator(p: Pen, kind: u32) = "cairo_set_operator"
     fn group(p: Pen) = "cairo_push_group"
@@ -541,4 +552,11 @@ pub fn monitor_cells(m: Obj) -> Cells needs { Gtk } {
     let c = Cells { x: 0, y: 0, w: 0, h: 0 }
     Gtk.monitor_box(m, mut c)
     c
+}
+
+/// Lets the pointer through a window that is already on screen.
+pub fn Obj.pass_through(w: Obj) needs { Gtk } {
+    let none = Gtk.no_area()
+    Gtk.surface_input(Gtk.surface(w), none)
+    Gtk.area_free(none)
 }

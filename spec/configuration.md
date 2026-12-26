@@ -57,6 +57,10 @@ success = true
 errors = true
 thumbnails = true
 
+[effects]
+visual = true
+sound = true
+
 [preview.window]
 mode = "floating"
 focused = true
@@ -105,6 +109,10 @@ save_to_folder = true
 success = true
 errors = true
 thumbnails = true
+
+[effects]
+visual = true
+sound = true
 
 [preview.window]
 mode = "floating"
@@ -175,6 +183,18 @@ notifications. Shaula sends thumbnails using the Freedesktop image-path hint. If
 your notification daemon does not show them, check that image/icon display is
 enabled. On Mako, thumbnail size depends on notification daemon settings such as
 max-icon-size.
+
+`effects.visual` controls the animation after a capture and `effects.sound` its
+sound. Both are also in Settings. Captures with `--headless` never play either,
+and the animation is skipped when GTK's `gtk-enable-animations` is off. Versions
+older than the `[effects]` section refuse a file that has it with
+`ERR_CONFIG_INVALID`; delete the section to go back to one.
+
+Turn both off from the terminal:
+
+```bash
+shaula config save --effects-visual false --effects-sound false --json
+```
 
 ## CLI
 
@@ -263,6 +283,7 @@ The initial parser supports only Shaula's public config subset:
 - `[preview.window]`
 - `[preview.window.floating_position]`
 - `[capture]`
+- `[effects]`
 - double-quoted strings
 - booleans
 - decimal integers

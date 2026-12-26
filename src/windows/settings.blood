@@ -31,6 +31,8 @@ struct Form {
     success: ui.Obj
     errors: ui.Obj
     thumbnails: ui.Obj
+    visual: ui.Obj
+    sound: ui.Obj
 }
 
 struct Keys {
@@ -248,6 +250,8 @@ priv fn Form.fill(f: Form, c: shaula.Config) needs { ui.Gtk } {
     ui.Gtk.toggle_set(f.success, c.notify_success)
     ui.Gtk.toggle_set(f.errors, c.notify_errors)
     ui.Gtk.toggle_set(f.thumbnails, c.notify_thumbnails)
+    ui.Gtk.toggle_set(f.visual, c.effect_visual)
+    ui.Gtk.toggle_set(f.sound, c.effect_sound)
     f.refresh()
 }
 
@@ -286,6 +290,8 @@ priv fn Form.read(f: Form, old: shaula.Config) -> shaula.Config needs { ui.Gtk }
     c.notify_success = ui.Gtk.toggle_on(f.success)
     c.notify_errors = ui.Gtk.toggle_on(f.errors)
     c.notify_thumbnails = ui.Gtk.toggle_on(f.thumbnails)
+    c.effect_visual = ui.Gtk.toggle_on(f.visual)
+    c.effect_sound = ui.Gtk.toggle_on(f.sound)
     c
 }
 
@@ -510,7 +516,11 @@ priv fn config_sections(mut d: ui.Desk<Act>, page: ui.Obj) -> Form needs { ui.Gt
     let success = line(page, "Show success notifications", "", ui.toggle(false), true)
     let errors = line(page, "Show error notifications", "", ui.toggle(false), true)
     let thumbnails = line(page, "Include thumbnail", "", ui.toggle(false), true)
-    Form { area, window_mode, size, position, focused, close_on_save, after: move after, folder, template, success, errors, thumbnails }
+
+    title(page, "Effects")
+    let visual = line(page, "Capture effect", "A magic circle fires at the area you captured. It never appears in the image.", ui.toggle(false), true)
+    let sound = line(page, "Capture sound", "", ui.toggle(false), true)
+    Form { area, window_mode, size, position, focused, close_on_save, after: move after, folder, template, success, errors, thumbnails, visual, sound }
 }
 
 priv fn shortcuts_section(mut d: ui.Desk<Act>, page: ui.Obj) -> Keys needs { shaula.Sys, ui.Gtk } {

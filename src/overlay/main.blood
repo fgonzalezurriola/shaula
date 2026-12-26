@@ -57,6 +57,8 @@ priv fn unavailable(why: str) -> u8 needs { std.sys.Stdio } {
 pub fn run() -> u8 needs { shaula.Sys, std.sys.Stdio, ui.Gtk, Layer, std.Unsafe } {
     // Cairo shows the first frame sooner than starting up GL or Vulkan.
     let _ = ui.Gtk.setenv(ui.z("GSK_RENDERER"), ui.z("cairo"), false)
+    let args = std.os.args()
+    if args.len() > 1 && args[0] == "--strike" { return strike(args) }
     if shaula.var("SHAULA_OVERLAY_HELPER_FORCE_UNAVAILABLE") is .Some(_) { return unavailable("forced unavailable") }
     if shaula.var("SHAULA_OVERLAY_HELPER_FORCE_TIMEOUT") is .Some(_) {
         std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000_000 })
@@ -115,17 +117,13 @@ priv fn build(move l: Launch, move desk: ui.Desk<Act>) -> App needs { std.sys.Fs
     ui.Gtk.window_title(w, ui.z("shaula-overlay"))
     ui.Gtk.window_decorated(w, false)
     ui.Gtk.window_resizable(w, false)
-    Layer.init(w)
-    Layer.space(w, ui.z("shaula-overlay"))
-    Layer.layer(w, 3)
     let size = Spot { x: 1920, y: 1080 }
+    let on: Option<ui.Obj> = .None
     if screen(l.output, .None) is .Some((m, c)) {
-        Layer.screen(w, m)
+        on = .Some(m)
         size = Spot { x: most(1, c.w), y: most(1, c.h) }
     }
-    Layer.keyboard(w, 1)
-    for edge in 0u32..4 { Layer.anchor(w, edge, true) }
-    Layer.exclusive(w, -1)
+    cover(w, "shaula-overlay", on, 1)
     ui.Gtk.window_size(w, size.x, size.y)
 
     let canvas = ui.Gtk.picture().class("shaula-overlay-area").wide()
@@ -168,6 +166,18 @@ priv fn build(move l: Launch, move desk: ui.Desk<Act>) -> App needs { std.sys.Fs
     ui.Gtk.window_present(w)
     let _ = ui.Gtk.focus(canvas)
     app
+}
+
+/// Puts a window over the whole of a screen, panels included. `keyboard` is 1
+/// to take every key and 0 for none.
+fn cover(w: ui.Obj, name: str, on: Option<ui.Obj>, keyboard: u32) needs { Layer } {
+    Layer.init(w)
+    Layer.space(w, ui.z(name))
+    Layer.layer(w, 3)
+    if on is .Some(m) { Layer.screen(w, m) }
+    Layer.keyboard(w, keyboard)
+    for edge in 0u32..4 { Layer.anchor(w, edge, true) }
+    Layer.exclusive(w, -1)
 }
 
 /// The frozen frame, scaled by cairo only if it does not match the screen.

@@ -23,6 +23,8 @@ optdepends=(
   'niri: compositor-specific setup integration'
   'quickshell: Noctalia 4 (noctalia-shell) bar integration'
   'noctalia: Noctalia 5 bar integration'
+  'pipewire-audio: capture sound'
+  'libpulse: capture sound without PipeWire'
   'ttf-geist: recommended UI font'
   'ttf-excalifont: recommended annotation font'
 )
