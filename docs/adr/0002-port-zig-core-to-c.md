@@ -3,8 +3,9 @@
 - Status: Accepted and implemented
 - Date: 2026-07-10
 - Decision owners: Shaula maintainers
-- Active C implementation contract:
-  [`spec/c-implementation.md`](../../spec/c-implementation.md)
+- The `blood` branch replaces C again: see
+  [ADR-0007](0007-rewrite-in-blood.md). There the C implementation contract,
+  `spec/c-implementation.md`, exists only in Git history.
 
 ## Context
 

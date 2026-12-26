@@ -1,0 +1,317 @@
+namespace shaula.preview
+
+// What a mark looks like, on screen and in the exported file alike. Text is
+// measured by the same layout that draws it, so bounds cannot drift from it.
+
+/// A line of laid out text: where it is drawn, what it covers, and how far
+/// below it the next one goes.
+priv struct Row { x: f64, area: Area, step: f64 }
+
+priv fn Words.type(w: Words, p: ui.Pen) -> ui.Type needs { ui.Gtk } {
+    // The factors make both fonts look as big as the size says.
+    if w.sketch { p.typeset("Excalifont, Virgil, Comic Shanns, Sans", false, w.size * 1.4) } else { p.typeset("Geist, Inter, Sans", true, w.size * 1.3) }
+}
+
+priv fn Words.row(w: Words, t: ui.Type, line: str, y: f64) -> Row needs { ui.Gtk } {
+    let (ink, logical) = t.line(line)
+    let wide = logical.w.to_f64()
+    let x = match w.side {
+        .Left => w.at.x
+        .Center => w.at.x - wide * 0.5
+        .Right => w.at.x - wide
+    }
+    let area = cells(ink).with(cells(logical)).by(x, y)
+    Row { x, area, step: std.f64.max(w.size * 1.25, logical.h.to_f64()) }
+}
+
+priv fn cells(c: ui.Cells) -> Area { Area { x: c.x.to_f64(), y: c.y.to_f64(), w: c.w.to_f64(), h: c.h.to_f64() } }
+
+fn Words.area(w: Words) -> Area needs { ui.Gtk } {
+    ui.measure { p =>
+        let t = w.type(p)
+        let left = w.at.x
+        let right = w.at.x
+        let bottom = w.at.y
+        let y = w.at.y
+        for line in w.text.split("\n") {
+            let row = w.row(t, line, y)
+            left = std.f64.min(left, row.area.x)
+            right = std.f64.max(right, row.area.right())
+            bottom = std.f64.max(bottom, row.area.bottom())
+            y += row.step
+        }
+        t.free()
+        Area { x: left, y: w.at.y, w: right - left, h: std.f64.max(w.size * 1.25, bottom - w.at.y) }
+    }
+}
+
+/// The caret before a byte of the text: its top, and its height.
+fn Words.caret(w: Words, byte: u64) -> (Spot, f64) needs { ui.Gtk } {
+    ui.measure { p =>
+        let t = w.type(p)
+        let y = w.at.y
+        let left = byte
+        let found = (w.at, w.size)
+        for line in w.text.split("\n") {
+            let row = w.row(t, line, y)
+            if left <= line.len() {
+                let (x, top, high) = t.caret(left)
+                found = (at(row.x + x, y + top), if high > 0.0 { high } else { row.step })
+                break
+            }
+            left -= line.len() + 1
+            y += row.step
+        }
+        t.free()
+        found
+    }
+}
+
+fn color(p: ui.Pen, c: Color) needs { ui.Gtk } { p.rgba(c.r, c.g, c.b, c.a) }
+
+fn dash(p: ui.Pen, d: Dash, width: f64) needs { ui.Gtk } {
+    match d {
+        .Solid => ui.Gtk.dash(p, [], 0, 0.0)
+        .Dashed => ui.Gtk.dash(p, [width * 4.0, width * 2.4], 2, 0.0)
+        .Dotted => ui.Gtk.dash(p, [0.1, width * 2.2], 2, 0.0)
+    }
+}
+
+fn trace(p: ui.Pen, points: [Spot]) needs { ui.Gtk } {
+    for i in 0..points.len() { if i == 0 { ui.Gtk.move_to(p, points[i].x, points[i].y) } else { ui.Gtk.line_to(p, points[i].x, points[i].y) } }
+}
+
+fn box(p: ui.Pen, a: Area) needs { ui.Gtk } { p.rect(a.x, a.y, a.w, a.h) }
+
+/// Draws the mark alone. `fade` dims what an eraser is about to take.
+fn Mark.draw(m: Mark, p: ui.Pen, album: Album, fade: f64) needs { ui.Gtk } {
+    let ink = m.color.alpha(m.color.a * fade)
+    p.apart() {
+        ui.Gtk.line_width(p, m.width)
+        ui.Gtk.cap(p, 1)
+        ui.Gtk.join(p, 1)
+        color(p, ink)
+        match m.shape {
+            .Arrow(a) => a.draw(p, m.width)
+            .Words(w) => {
+                let t = w.type(p)
+                let y = w.at.y
+                for line in w.text.split("\n") {
+                    let row = w.row(t, line, y)
+                    t.show(p, row.x, y)
+                    y += row.step
+                }
+                t.free()
+            }
+            .Ruler(r) => r.draw(p)
+            .Frame(f) => {
+                f.path(p)
+                if f.filled {
+                    color(p, ink.alpha(ink.a * 0.22))
+                    ui.Gtk.fill_keep(p)
+                    color(p, ink)
+                }
+                dash(p, f.dash, m.width)
+                ui.Gtk.stroke(p)
+            }
+            .Pen(line) | .Marker(line) => {
+                trace(p, line)
+                ui.Gtk.stroke(p)
+            }
+            .Paste(i) => if album.image(i.photo) is .Some((image, w, h)) {
+                ui.Gtk.translate(p, i.area.x, i.area.y)
+                ui.Gtk.scale(p, i.area.w / w, i.area.h / h)
+                ui.Gtk.source_image(p, image, 0.0, 0.0)
+                ui.Gtk.paint_alpha(p, std.f64.clamp(ink.a, 0.0, 1.0))
+            }
+        }
+    }
+}
+
+priv fn Arrow.draw(a: Arrow, p: ui.Pen, width: f64) needs { ui.Gtk } {
+    dash(p, a.dash, width)
+    let aimed = a
+    match a.bend {
+        .None => trace(p, [a.from, a.neck(width)])
+        .Some(c) => {
+            // Cut the curve where the head starts, then raise it to a cubic.
+            let short = if a.head { head_length(width) * 0.55 } else { 0.0 }
+            let far = c.to(a.to)
+            let t = if far > 0.001 { std.f64.max(1.0 - short / (2.0 * far), 0.0) } else { 1.0 }
+            let mid = a.from.toward(c, t)
+            let end = curve(a.from, c, a.to, t)
+            let one = a.from.toward(mid, 2.0 / 3.0)
+            let two = end.toward(mid, 2.0 / 3.0)
+            ui.Gtk.move_to(p, a.from.x, a.from.y)
+            ui.Gtk.curve_to(p, one.x, one.y, two.x, two.y, end.x, end.y)
+            aimed.bend = .Some(mid)
+        }
+    }
+    ui.Gtk.stroke(p)
+    if a.head {
+        trace(p, aimed.barb(width))
+        ui.Gtk.close_path(p)
+        p.fill()
+    }
+}
+
+priv fn Ruler.draw(r: Ruler, p: ui.Pen) needs { ui.Gtk } {
+    let (a, b) = (r.from, r.to)
+    let label = "${a.to(b).round().to_u64()} px"
+    if r.w > 0 && r.h > 0 {
+        p.rect(a.x, a.y, b.x - a.x, b.y - a.y)
+        ui.Gtk.stroke(p)
+        feet(p, a, b, 6.0, true, true)
+        label = "${r.w} × ${r.h} px"
+    } else {
+        trace(p, [a, b])
+        ui.Gtk.stroke(p)
+    }
+    ui.Gtk.font(p, ui.z("Sans"), 0, 1)
+    ui.Gtk.font_size(p, 13.0)
+    let e = extents(p, label)
+    ui.Gtk.move_to(p, (a.x + b.x) / 2.0 - e.w / 2.0, (a.y + b.y) / 2.0 - 12.0)
+    ui.Gtk.show_text(p, ui.z(label))
+}
+
+fn extents(p: ui.Pen, text: str) -> ui.Extents needs { ui.Gtk } {
+    let e = ui.Extents { x_bearing: 0.0, y_bearing: 0.0, w: 0.0, h: 0.0, x_advance: 0.0, y_advance: 0.0 }
+    ui.Gtk.extents(p, ui.z(text), mut e)
+    e
+}
+
+/// The ticks at the ends of a measured width, height, or both.
+fn feet(p: ui.Pen, a: Spot, b: Spot, foot: f64, wide: bool, high: bool) needs { ui.Gtk } {
+    if wide { for x in [a.x, b.x] {
+        p.line(x, a.y - foot, x, a.y + foot)
+        ui.Gtk.stroke(p)
+    } }
+    if high { for y in [a.y, b.y] {
+        p.line(a.x - foot, y, a.x + foot, y)
+        ui.Gtk.stroke(p)
+    } }
+}
+
+priv fn Frame.path(f: Frame, p: ui.Pen) needs { ui.Gtk } {
+    let a = f.area.ordered()
+    let r = std.f64.min(12.0, std.f64.min(a.w, a.h) * 0.16)
+    if f.round && r > 0.5 { round_path(p, a, r) } else { box(p, a) }
+}
+
+/// Starts at the top right, which is where dashes start too.
+fn round_path(p: ui.Pen, a: Area, r: f64) needs { ui.Gtk } {
+    ui.Gtk.sub_path(p)
+    ui.Gtk.arc(p, a.right() - r, a.y + r, r, -0.5 * PI, 0.0)
+    ui.Gtk.arc(p, a.right() - r, a.bottom() - r, r, 0.0, 0.5 * PI)
+    ui.Gtk.arc(p, a.x + r, a.bottom() - r, r, 0.5 * PI, PI)
+    ui.Gtk.arc(p, a.x + r, a.y + r, r, PI, 1.5 * PI)
+    ui.Gtk.close_path(p)
+}
+
+/// What shows the only chosen mark, with the handles that reshape it. `px` is
+/// one screen pixel.
+fn Mark.draw_chosen(m: Mark, p: ui.Pen, px: f64) needs { ui.Gtk } {
+    match m.shape {
+        .Frame(f) => {
+            let a = f.area.ordered()
+            if !a.is_empty() {
+                let edge = a.grown(std.f64.max(3.0 * px, 1.0))
+                p.apart() {
+                    ui.Gtk.cap(p, 1)
+                    ui.Gtk.join(p, 1)
+                    p.rgba(0.08, 0.09, 0.10, 0.58)
+                    box(p, edge)
+                    p.stroke(std.f64.max(3.0 * px, 1.0))
+                    p.rgba(0.92, 0.94, 0.96, 0.96)
+                    ui.Gtk.dash(p, [4.0 * px, 3.0 * px], 2, 0.0)
+                    box(p, edge)
+                    p.stroke(std.f64.max(1.5 * px, 0.75))
+                }
+            }
+            p.apart() {
+                // The frame's own edge goes back on top of the chrome.
+                ui.Gtk.cap(p, 1)
+                ui.Gtk.join(p, 1)
+                color(p, m.color)
+                dash(p, f.dash, m.width)
+                f.path(p)
+                p.stroke(m.width)
+            }
+            for (_, s) in m.grips() { square(p, s, px) }
+        }
+        .Arrow(_) => {
+            draw_choice(p, m.outline())
+            for (_, s) in m.grips() { knob(p, s, px) }
+        }
+        _ => {
+            draw_choice(p, m.outline())
+            for (_, s) in m.grips() { square(p, s, px) }
+        }
+    }
+}
+
+/// The dashed box around what is chosen.
+fn draw_choice(p: ui.Pen, a: Area) needs { ui.Gtk } {
+    p.apart() {
+        ui.Gtk.cap(p, 1)
+        ui.Gtk.join(p, 1)
+        p.rgba(0.10, 0.11, 0.12, 0.68)
+        box(p, a.grown(3.0))
+        p.stroke(3.0)
+        p.rgba(0.92, 0.94, 0.96, 0.98)
+        ui.Gtk.dash(p, [4.0, 3.0], 2, 0.0)
+        box(p, a.grown(2.0))
+        p.stroke(1.5)
+    }
+}
+
+priv fn square(p: ui.Pen, at: Spot, px: f64) needs { ui.Gtk } {
+    box(p, between(at, at).grown(3.5 * px))
+    p.rgba(0.98, 0.98, 0.98, 0.92)
+    ui.Gtk.fill_keep(p)
+    p.rgba(0.08, 0.09, 0.10, 0.82)
+    p.stroke(std.f64.max(1.25 * px, 0.6))
+}
+
+priv fn knob(p: ui.Pen, at: Spot, px: f64) needs { ui.Gtk } {
+    ui.Gtk.arc(p, at.x, at.y, 4.5 * px, 0.0, 2.0 * PI)
+    p.rgba(1.0, 1.0, 1.0, 1.0)
+    ui.Gtk.fill_keep(p)
+    p.rgba(0.08, 0.09, 0.10, 0.9)
+    p.stroke(std.f64.max(1.5 * px, 0.6))
+}
+
+/// A part of the image left bright while the rest is dimmed.
+@derive(Copy)
+struct Light { area: Area, edge: Color, width: f64, round: bool }
+
+priv fn Light.path(l: Light, p: ui.Pen) needs { ui.Gtk } {
+    if l.round { round_path(p, l.area, std.f64.clamp(std.f64.min(l.area.w, l.area.h) * 0.12, 4.0, 18.0)) } else { box(p, l.area) }
+}
+
+/// Dims the image outside every light at once, so lights that overlap join.
+fn draw_lights(p: ui.Pen, lights: [Light], image: Area) needs { ui.Gtk } {
+    if lights.is_empty() { return }
+    let seen = [Light { area: l.area.cut(image), ..l } for l in lights if !l.area.cut(image).is_empty()]
+    p.apart() {
+        ui.Gtk.group(p)
+        p.rgba(0.0, 0.0, 0.0, 0.45)
+        box(p, image)
+        p.fill()
+        ui.Gtk.operator(p, 0)
+        for l in seen {
+            l.path(p)
+            p.fill()
+        }
+        ui.Gtk.operator(p, 2)
+        ui.Gtk.ungroup(p)
+        ui.Gtk.paint(p)
+    }
+    for l in seen {
+        if l.width > 0.0 {
+            l.path(p)
+            color(p, l.edge)
+            p.stroke(l.width)
+        }
+    }
+}

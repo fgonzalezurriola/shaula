@@ -28,6 +28,9 @@ grep -Fqx "# Shaula ${expected_tag}" "${notes}" || {
 }
 
 grep -Fq "version: '${version}'" "${SOURCE_ROOT}/meson.build"
+grep -Fqx "pub const VERSION: str = \"${version}\"" \
+  "${SOURCE_ROOT}/src/core/json.blood"
+grep -Fq "version: \"${version}\"" "${SOURCE_ROOT}/src/core/package.blood"
 grep -Fq "latest stable release is **${expected_tag}**" \
   "${SOURCE_ROOT}/README.md"
 grep -Fq "scripts/install.sh ${expected_tag}" \

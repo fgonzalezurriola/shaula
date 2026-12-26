@@ -1,0 +1,211 @@
+namespace shaula
+
+@derive(Copy, Eq)
+pub enum Family { Niri, Wayland, Unsupported }
+
+pub fn Family.token(f: Family) -> str {
+    match f {
+        .Niri => "niri"
+        .Wayland => "wayland"
+        .Unsupported => "unsupported"
+    }
+}
+
+/// The desktop: what it calls itself and which family it belongs to.
+pub struct Compositor { pub family: Family, pub label: str }
+
+priv fn known_wayland(name: str) -> bool {
+    one_of(std.text.ascii_lower_str(name), "wayland gnome gnome-shell kde plasma sway hyprland river wayfire weston labwc cage dwl")
+        || name.contains("wayland")
+}
+
+priv fn classify(label: str) -> Compositor {
+    if std.text.eq_ignore_ascii_case(label, "niri") { return Compositor { family: .Niri, label: "niri" } }
+    Compositor { family: if known_wayland(label) { .Wayland } else { .Unsupported }, label: label.clone() }
+}
+
+pub fn compositor() -> Compositor needs { std.sys.Env } {
+    if var("SHAULA_COMPOSITOR") is .Some(name) { return classify(name) }
+    if std.sys.Env.var("NIRI_SOCKET") is .Some(_) { return Compositor { family: .Niri, label: "niri" } }
+    // Distributions put their own name first ("ubuntu:GNOME"), so the first
+    // name Shaula knows wins and the first of all labels an unknown desktop.
+    let names = [n.trim().clone() for n in (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").replace(";", ":").split(":") if !n.trim().is_empty()]
+    for n in names { if !(classify(n).family is .Unsupported) { return classify(n) } }
+    if !names.is_empty() { return classify(names[0]) }
+    if var("XDG_SESSION_DESKTOP") is .Some(name) { return classify(name) }
+    if std.sys.Env.var("WAYLAND_DISPLAY") is .Some(_) { return Compositor { family: .Wayland, label: "wayland" } }
+    Compositor { family: .Unsupported, label: "unsupported" }
+}
+
+/// Whether the name alone says that grim and layer-shell work there. Only
+/// used when no compositor answers.
+priv fn Compositor.named_native(c: Compositor) -> bool {
+    c.family is .Niri || one_of(std.text.ascii_lower_str(c.label), "sway hyprland river wayfire labwc cage dwl")
+}
+
+/// How screenshots are taken.
+@derive(Copy, Eq)
+pub enum Backend { None, Grim, Portal, Stub }
+
+pub fn Backend.label(b: Backend) -> str {
+    match b {
+        .None => "unavailable"
+        .Grim => "grim-wlroots"
+        .Portal => "portal-screenshot"
+        .Stub => "__stub__"
+    }
+}
+
+/// What this session can do: the one place that decides the capture route.
+pub struct Runtime {
+    pub compositor: Compositor
+    pub supported: bool
+    /// Whether the layer-shell overlay works here.
+    pub overlay: bool
+    pub grim: bool
+    pub portal: bool
+    pub portal_window: bool
+    pub backend: Backend
+}
+
+pub fn Runtime.has_route(r: Runtime) -> bool { r.backend is .Grim || r.backend is .Portal }
+
+/// A portal screenshot already contains every output, so both routes serve
+/// the same modes. Neither can capture one window by itself.
+pub fn Runtime.captures(r: Runtime) -> bool { r.supported && r.has_route() }
+
+/// The portal behind grim, offered when both are known to work.
+pub fn Runtime.fallbacks(r: Runtime) -> Vec<str> {
+    if r.backend is .Grim && r.portal { ["portal-screenshot"] } else { [] }
+}
+
+pub fn runtime() -> Runtime needs { Sys } {
+    let c = compositor()
+    let grim_there = flag("SHAULA_GRIM_AVAILABLE") ?? (grim() is .Some(_))
+    let forced_name = var("SHAULA_COMPOSITOR") is .Some(_)
+    let answer: Option<Wayland> = if forced_name { .None } else { wayland(std.sys.Env.var("WAYLAND_DISPLAY")) }
+    let native = match answer {
+        .Some(w) => w.layer_shell && (w.wlr_screencopy || (w.ext_image_copy && grim_there && grim_takes_pixel(w)))
+        .None => c.named_native()
+    }
+    // A compositor that answers is a Wayland session whatever its name is.
+    let answered = answer is .Some(_)
+    if answered && c.family is .Unsupported { c.family = .Wayland }
+
+    let wanted: Option<Backend> = match var("SHAULA_CAPTURE_BACKEND") ?? "" {
+        "__stub__" => .Some(.Stub)
+        "portal-screenshot" => .Some(.Portal)
+        "grim-wlroots" => .Some(.Grim)
+        _ => .None
+    }
+    let force = flag("SHAULA_CAPTURE_FORCE_PORTAL") == .Some(true)
+    let ask = match wanted {
+        .Some(.Stub) => false
+        .Some(.Portal) => true
+        _ => force || !native || !grim_there
+    }
+    let (portal, portal_window) = if ask { screenshot_portal() } else { (false, false) }
+    let via_portal: Backend = if portal { .Portal } else { .None }
+    let backend: Backend = match wanted {
+        .Some(.Stub) => .Stub
+        .Some(.Grim) => if grim_there { .Grim } else { .None }
+        .Some(.Portal) => via_portal
+        _ => if force { via_portal }
+            else if native && grim_there { .Grim }
+            else if !(c.family is .Unsupported) { via_portal }
+            else { .None }
+    }
+    Runtime {
+        supported: answered || c.named_native() || (c.family is .Wayland && portal)
+        overlay: native, grim: grim_there, portal, portal_window, backend, compositor: c.clone()
+    }
+}
+
+/// grim before 1.5 cannot use ext-image-copy-capture and has no version flag,
+/// so compositors that offer nothing else (COSMIC) are tried with one pixel.
+priv fn grim_takes_pixel(w: Wayland) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let .Some(tool) = grim() else { return false }
+    if w.outputs.is_empty() { return false }
+    succeeds([tool.clone(), "-g", "${w.outputs[0].x},${w.outputs[0].y} 1x1", "-t", "ppm", "/dev/null"])
+}
+
+pub const PORTAL: str = "org.freedesktop.portal.Desktop"
+pub const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+
+/// Whether the screenshot portal answers, and whether it can target windows.
+priv fn screenshot_portal() -> (bool, bool) needs { Sys } {
+    if flag("SHAULA_PORTAL_AVAILABLE") is .Some(on) {
+        return (on, on && flag("SHAULA_PORTAL_WINDOW_CAPABLE") == .Some(true))
+    }
+    let .Ok(bus) = (try Bus.open(2_000_000_000)) else { return (false, false) }
+    let name = "org.freedesktop.portal.Screenshot"
+    let there = (try bus.property(PORTAL, PORTAL_PATH, name, "version", 2_000_000_000)) is .Ok(_)
+    let targets: u32 = 0
+    if there && (try bus.property(PORTAL, PORTAL_PATH, name, "AvailableTargets", 2_000_000_000)) is .Ok(v) {
+        targets = v.count() ?? 0
+    }
+    bus.close()
+    (there, targets & 10 != 0)
+}
+
+/// The name in a compositor's answer about its focused output.
+priv fn focused_name(text: str) -> Option<str> {
+    let .Ok(root) = (try std.json.Value.parse(text)) else { return .None }
+    if root.is_object() { return child(root, "name").as_str() }
+    let found: Option<str> = .None
+    for o in members(root) {
+        // One item of an unexpected shape makes the whole answer a guess.
+        let .Some(name) = child(o, "name").as_str() else { return .None }
+        let focused = child(o, "focused")
+        if !focused.is_null() && focused.as_bool() is .None { return .None }
+        if found is .None && !name.is_empty() && focused.as_bool() == .Some(true) { found = .Some(name.clone()) }
+    }
+    found
+}
+
+/// Asks the compositor's own tool, which knows about keyboard focus.
+priv fn focused_by_ipc(c: Compositor) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    let argv: Vec<str> = if c.family is .Niri { ["niri", "msg", "-j", "focused-output"] } else {
+        match std.text.ascii_lower_str(c.label) {
+            "sway" => ["swaymsg", "-t", "get_outputs", "-r"]
+            "hyprland" => ["hyprctl", "monitors", "-j"]
+            _ => []
+        }
+    }
+    if argv.is_empty() { return .None }
+    let .Some(text) = output_of(argv) else { return .None }
+    let .Some(name) = focused_name(text) else { return .None }
+    if name.is_empty() { .None } else { .Some(name) }
+}
+
+/// The output to work on. Not knowing it is never an error: callers show the
+/// overlay everywhere instead.
+pub fn focused_output() -> Option<str> needs { Sys } {
+    if var("SHAULA_OVERLAY_OUTPUT_NAME") is .Some(name) { return .Some(name.clone()) }
+    let display = std.sys.Env.var("WAYLAND_DISPLAY")
+    let answer: Option<Wayland> = if var("SHAULA_COMPOSITOR") is .Some(_) { .None } else { wayland(display) }
+    let .Some(w) = answer else { return focused_by_ipc(compositor()) }
+    if w.outputs.len() > 1 && focused_by_ipc(compositor()) is .Some(name) {
+        // A nested session inherits its parent's IPC socket, which names
+        // outputs this compositor does not have.
+        if w.outputs.any({ o => o.name == name }) { return .Some(name.clone()) }
+    }
+    if w.outputs.len() == 1 && !w.outputs[0].name.is_empty() { return .Some(w.outputs[0].name.clone()) }
+    active_output(display)
+}
+
+test "desktops" {
+    assert classify("Niri").label == "niri" && classify("GNOME").family is .Wayland && classify("xfce").family is .Unsupported
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("XDG_CURRENT_DESKTOP", "ubuntu:GNOME")
+        assert compositor().label == "GNOME"
+        std.sys.Env.Test.set("XDG_CURRENT_DESKTOP", "Foo:Bar")
+        assert compositor().label == "Foo" && compositor().family is .Unsupported
+    }
+}
+
+test "focused output answers" {
+    assert focused_name(r#"{"name":"DP-1"}"#) == .Some("DP-1")
+    assert focused_name(r#"[{"name":"A","focused":false},{"name":"B","focused":true}]"#) == .Some("B")
+    assert focused_name(r#"[{"name":"B","focused":true},{"name":3}]"#) == .None && focused_name(" ") == .None
+}

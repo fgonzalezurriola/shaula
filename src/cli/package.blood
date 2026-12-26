@@ -1,0 +1,5 @@
+Package {
+    name: "cli"
+    entry: "shaula.cli.main"
+    deps: [Dep { name: "shaula" }]
+}

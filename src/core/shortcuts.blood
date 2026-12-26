@@ -1,0 +1,759 @@
+namespace shaula
+
+@derive(Copy, Eq)
+pub enum Choice { Unset, Enabled, Declined }
+
+/// Who holds the global shortcuts.
+@derive(Copy, Eq)
+pub enum Holder { None, Portal, Niri }
+
+@derive(Copy, Eq)
+pub enum Bound {
+    Disabled, Active, PermissionPending, PermissionDenied, Conflict, Unsupported
+    ProviderUnavailable, Reconnecting, ConfigInvalid
+}
+
+pub fn Choice.token(c: Choice) -> str {
+    match c {
+        .Unset => "unset"
+        .Enabled => "enabled"
+        .Declined => "declined"
+    }
+}
+
+pub fn Holder.token(h: Holder) -> str {
+    match h {
+        .None => "none"
+        .Portal => "portal"
+        .Niri => "niri"
+    }
+}
+
+pub fn Bound.token(b: Bound) -> str {
+    match b {
+        .Disabled => "disabled"
+        .Active => "active"
+        .PermissionPending => "permission_pending"
+        .PermissionDenied => "permission_denied"
+        .Conflict => "conflict"
+        .Unsupported => "unsupported"
+        .ProviderUnavailable => "provider_unavailable"
+        .Reconnecting => "reconnecting"
+        .ConfigInvalid => "configuration_invalid"
+    }
+}
+
+priv fn bound(token: str) -> Option<Bound> {
+    for b in [Bound.Disabled, .Active, .PermissionPending, .PermissionDenied, .Conflict, .Unsupported, .ProviderUnavailable, .Reconnecting, .ConfigInvalid] {
+        if b.token() == token { return .Some(b) }
+    }
+    .None
+}
+
+/// Names of the four actions, as portals and state files know them.
+pub const ACTIONS: [str; 4] = ["quick", "area", "fullscreen", "all_screens"]
+
+/// Everything known about the shortcuts, and the problem that stopped the
+/// last operation if there was one.
+pub struct Shortcuts {
+    pub setup_completed: bool = false
+    pub choice: Choice = .Unset
+    pub holder: Holder = .None
+    pub state: Bound = .Disabled
+    pub autostart: bool = false
+    pub provider_running: bool = false
+    pub portal_version: u32 = 0
+    pub ready: bool = false
+    pub detail: Option<str> = .None
+    pub code: str = ""
+    /// In the order of `ACTIONS`.
+    pub triggers: Vec<str> = []
+    pub problem: Option<str> = .None
+}
+
+pub fn Shortcuts.json(s: Shortcuts) -> str {
+    let triggers = [(if i < s.triggers.len() { s.triggers[i].clone() } else { "" }) for i in 0..4]
+    Obj.new()
+        .bool("setup_completed", s.setup_completed)
+        .text("choice", s.choice.token())
+        .bool("enabled_requested", s.choice is .Enabled)
+        .text("backend", s.holder.token())
+        .text("state", s.state.token())
+        .bool("autostart_installed", s.autostart)
+        .bool("provider_running", s.provider_running)
+        .int("portal_version", s.portal_version.to_i64())
+        .bool("activation_ready", s.ready)
+        .maybe("detail", s.detail)
+        .maybe("error_code", if s.code.is_empty() { .None } else { .Some(s.code.clone()) })
+        .texts("triggers", triggers)
+        .end()
+}
+
+/// The error of an operation that failed.
+pub fn Shortcuts.refused(s: Shortcuts) -> Refused {
+    Refused {
+        code: if s.code.is_empty() { "ERR_CONFIG_UNREADABLE" } else { s.code.clone() }
+        message: s.problem.clone() ?? "shortcut operation failed"
+        details: Obj.new().text("state", s.state.token()).text("backend", s.holder.token()).end()
+    }
+}
+
+pub struct Ask { pub dry: bool = false, pub force: bool = false, pub remember: bool = true }
+
+/// A stored file or a trigger that cannot be used, in words.
+pub struct Bad { pub why: str }
+
+// Triggers
+
+priv fn unfit(why: str) -> Bad { Bad { why: "ERR_SHORTCUT_CONFIGURATION_INVALID: $why" } }
+
+/// `ctrl + shift+1` as `Ctrl+Shift+1`: modifiers in a fixed order and one key.
+pub fn trigger(input: str) -> str fails { Bad } {
+    if input.trim().is_empty() { fail unfit("shortcut cannot be empty") }
+    let names = ["Ctrl", "Alt", "Shift", "Super"]
+    let held = [false, false, false, false]
+    let found = ""
+    for raw in input.trim().split("+") {
+        let part = std.text.ascii_lower_str(raw.trim())
+        if part.is_empty() { fail unfit("shortcut contains an empty component") }
+        let modifier: u64 = match part {
+            "ctrl" => 0
+            "control" => 0
+            "alt" => 1
+            "shift" => 2
+            "super" => 3
+            "meta" => 3
+            _ => 4
+        }
+        if modifier < 4 {
+            if held[modifier] { fail unfit("shortcut repeats ${names[modifier]}") }
+            held[modifier] = true
+            continue
+        }
+        if !found.is_empty() { fail unfit("shortcut must contain one key") }
+        found = key_name(part)
+        if found.is_empty() { fail unfit("unsupported shortcut key") }
+    }
+    if found.is_empty() || !held.any({ h => h }) { fail unfit("shortcut needs a modifier and one key") }
+    let out = ""
+    for i in 0..4 { if held[i] { out.push("${names[i]}+") } }
+    out.concat(found)
+}
+
+/// The spelling of a key given in lowercase, or nothing when it is not one of
+/// the keys every backend can bind.
+priv fn key_name(key: str) -> str {
+    if key.len() == 1 && std.text.is_ascii_alnum(key.byte(0)) { return std.text.ascii_upper_str(key) }
+    if key.starts_with("f") {
+        let n = std.num.parse_u64(key.strip_prefix("f") ?? "") ?? 0
+        if n >= 1 && n <= 35 { return "F$n" }
+    }
+    let known = "tab:Tab space:Space enter:Enter return:Enter escape:Escape esc:Escape print:Print insert:Insert delete:Delete
+        backspace:Backspace home:Home end:End pageup:PageUp pagedown:PageDown up:Up down:Down left:Left right:Right"
+    for pair in known.split_whitespace() {
+        let kv = pair.split(":")
+        if kv[0] == key { return kv[1].clone() }
+    }
+    ""
+}
+
+pub fn default_triggers() -> Vec<str> { ["Ctrl+Shift+1", "Ctrl+Shift+2", "Ctrl+Shift+3", "Ctrl+Shift+4"] }
+
+/// All four in their fixed spelling. Two actions cannot share one.
+pub fn valid_triggers(input: Vec<str>) -> Vec<str> fails { Bad } {
+    let out: Vec<str> = []
+    for t in input {
+        let one = trigger(t)?
+        if out.contains(one) { fail Bad { why: "ERR_SHORTCUT_CONFIGURATION_INVALID: capture shortcuts must be unique" } }
+        out.push(one)
+    }
+    out
+}
+
+// State files
+
+priv fn config_file(name: str) -> str needs { std.sys.Env } { std.path.join(config_dir() ?? "/nonexistent", name) }
+priv fn setup_path() -> str needs { std.sys.Env } { config_file("shaula/setup-state.ini") }
+priv fn triggers_path() -> str needs { std.sys.Env } { config_file("shaula/shortcuts.ini") }
+priv fn provider_path() -> str needs { std.sys.Env } { std.path.join(state_dir(), "shaula/shortcut-provider.ini") }
+priv fn autostart_path() -> str needs { std.sys.Env } { config_file("autostart/dev.shaula.ShortcutProvider.desktop") }
+
+priv fn autostart_installed() -> bool needs { std.sys.Env, std.sys.Fs } { is_file(autostart_path()) }
+
+/// The file at `path`, or `.None` when there is none.
+priv fn read_state(path: str) -> Option<Ini> needs { std.sys.Fs } fails { Bad } {
+    if !exists(path) { return .None }
+    let loaded: Option<Ini> = try Ini.load(path)
+    let .Some(i) = loaded else { fail Bad { why: "could not read $path" } }
+    .Some(i)
+}
+
+priv fn write_state(i: Ini, path: str) needs { std.sys.Fs } fails { Bad } {
+    try { i.save(path)? } catch { std.sys.IoError { kind, .. } => fail Bad { why: "could not write $path: ${kind.message()}" } }
+}
+
+priv fn delete_state(path: str) needs { std.sys.Fs } fails { Bad } {
+    if !exists(path) { return }
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { kind, .. } => fail Bad { why: "could not remove $path: ${kind.message()}" } }
+}
+
+priv fn Ini.must(i: Ini, group: str, key: str) -> str fails { Bad } {
+    i.get(group, key) ?? { fail Bad { why: "shortcut state is missing [$group] $key" } }
+}
+
+/// The triggers the user chose, or the defaults.
+pub fn triggers() -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Bad } {
+    let .Some(i) = read_state(triggers_path())? else { return default_triggers() }
+    let out: Vec<str> = []
+    for a in ACTIONS { out.push(i.must("shortcuts", a)?) }
+    valid_triggers(out)?
+}
+
+priv fn store_triggers(list: Vec<str>) needs { std.sys.Env, std.sys.Fs } fails { Bad } {
+    let i = Ini.new()
+    for n in 0..4 { i.set("shortcuts", ACTIONS[n], list[n]) }
+    write_state(i, triggers_path())?
+}
+
+/// What the user decided about shortcuts during setup.
+pub struct Setup { pub completed: bool = false, pub choice: Choice = .Unset, pub holder: Holder = .None }
+
+pub fn setup_state() -> Setup needs { std.sys.Env, std.sys.Fs } fails { Bad } {
+    let .Some(i) = read_state(setup_path())? else { return Setup {} }
+    let completed = i.must("setup", "completed")?
+    let choice = i.must("setup", "shortcuts_choice")?
+    let holder = i.must("setup", "shortcut_backend")?
+    if !one_of(completed, "true false") || !one_of(choice, "unset enabled declined") || !one_of(holder, "none portal niri") {
+        fail Bad { why: "shortcut setup state contains an invalid token" }
+    }
+    Setup {
+        completed: completed == "true"
+        choice: match choice {
+            "enabled" => .Enabled
+            "declined" => .Declined
+            _ => .Unset
+        }
+        holder: match holder {
+            "portal" => .Portal
+            "niri" => .Niri
+            _ => .None
+        }
+    }
+}
+
+priv fn Setup.store(s: Setup, dry: bool) needs { std.sys.Env, std.sys.Fs } fails { Bad } {
+    if dry { return }
+    let i = Ini.new()
+    i.set("setup", "completed", "${s.completed}")
+    i.set("setup", "shortcuts_choice", s.choice.token())
+    i.set("setup", "shortcut_backend", s.holder.token())
+    write_state(i, setup_path())?
+}
+
+pub fn forget_setup() needs { std.sys.Env, std.sys.Fs } fails { Bad } { delete_state(setup_path())? }
+
+/// What the provider process last wrote about itself.
+priv fn provider_state(mut s: Shortcuts) needs { std.sys.Env, std.sys.Fs } fails { Bad } {
+    let .Some(i) = read_state(provider_path())? else {
+        s.state = .ProviderUnavailable
+        return
+    }
+    let .Some(state) = bound(i.must("provider", "state")?) else {
+        fail Bad { why: "shortcut provider state contains an invalid token" }
+    }
+    let version = std.num.parse_u64(i.must("provider", "portal_version")?) ?? { fail Bad { why: "shortcut provider version is out of range" } }
+    s.ready = i.must("provider", "activation_ready")? == "true"
+    s.detail = .Some(i.must("provider", "detail")?)
+    s.code = i.must("provider", "error_code")?
+    s.state = state
+    s.portal_version = version.to_u32()
+    for n in 0..4 {
+        let t = i.must("shortcuts", ACTIONS[n])?
+        if !t.is_empty() { s.triggers[n] = t }
+    }
+}
+
+/// Leaves the provider's state for programs that start after it.
+pub fn store_provider_state(s: Shortcuts) needs { std.sys.Env, std.sys.Fs } fails { Bad } {
+    let i = Ini.new()
+    i.set("provider", "state", s.state.token())
+    i.set("provider", "portal_version", "${s.portal_version}")
+    i.set("provider", "activation_ready", "${s.ready}")
+    i.set("provider", "detail", s.detail ?? "")
+    i.set("provider", "error_code", s.code)
+    for n in 0..4 { i.set("shortcuts", ACTIONS[n], if n < s.triggers.len() { s.triggers[n].clone() } else { "" }) }
+    write_state(i, provider_path())?
+}
+
+// Niri
+
+priv const BAD_CONFIG: str = "ERR_SHORTCUT_CONFIGURATION_INVALID"
+
+/// The status that says the stored triggers cannot be used.
+priv fn bad_triggers(holder: Holder, b: Bad) -> Shortcuts {
+    Shortcuts { holder, state: .ConfigInvalid, code: BAD_CONFIG, detail: .Some(b.why.clone()), problem: .Some(b.why.clone()) }
+}
+
+priv fn niri_missing(list: Vec<str>) -> Shortcuts {
+    Shortcuts {
+        holder: .Niri, triggers: list.clone(), state: .Unsupported
+        code: "ERR_SHORTCUTS_UNSUPPORTED", detail: .Some("Niri configuration was not detected.")
+    }
+}
+
+priv fn conflicted(path: str, list: Vec<str>, lines: Vec<str>) -> Shortcuts {
+    let detail = "$path\nConflicting bindings:"
+    for l in lines { detail.push("\n• $l") }
+    Shortcuts { holder: .Niri, triggers: list.clone(), state: .Conflict, code: "ERR_NIRI_KEYBIND_CONFLICT", detail: .Some(detail) }
+}
+
+priv fn niri_config() -> str needs { std.sys.Env, std.sys.Fs } {
+    let path = niri_path("") ?? ""
+    if is_file(path) { path } else { "" }
+}
+
+priv fn niri_query() -> Shortcuts needs { std.sys.Env, std.sys.Fs } {
+    let list = match (try triggers()) {
+        .Ok(t) => t.clone()
+        .Err(b) => { return bad_triggers(.Niri, b) }
+    }
+    let path = niri_config()
+    if path.is_empty() { return niri_missing(list) }
+    let s = Shortcuts { holder: .Niri, triggers: list.clone(), detail: .Some(path.clone()) }
+    let read: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(text) = read else {
+        s.state = .ConfigInvalid
+        s.code = "ERR_CONFIG_UNREADABLE"
+        s.problem = .Some("ERR_CONFIG_UNREADABLE: Niri config could not be read")
+        return s
+    }
+    match (try find_block(text, .Keybinds)) {
+        .Err(_) => {
+            s.state = .ConfigInvalid
+            s.code = "ERR_CONFIG_INVALID"
+            s.problem = .Some("ERR_CONFIG_INVALID: invalid Shaula keybinding markers in Niri config")
+        }
+        .Ok(.Some(_)) => {
+            s.state = .Active
+            s.ready = true
+        }
+        .Ok(.None) => {
+            let lines = niri_conflicts(text, list)
+            if !lines.is_empty() { return conflicted(path, list, lines) }
+        }
+    }
+    s
+}
+
+priv fn niri_apply(ask: Ask, list: Vec<str>) -> Shortcuts needs { Sys } {
+    let path = niri_config()
+    if path.is_empty() { return niri_missing(list) }
+    let lines = niri_conflicts(std.sys.Fs.read_text(path) ?? "", list)
+    if !lines.is_empty() && !ask.force {
+        let s = conflicted(path, list, lines)
+        s.problem = .Some("ERR_NIRI_KEYBIND_CONFLICT: a configured capture shortcut is already in use")
+        return s
+    }
+    let s = Shortcuts { holder: .Niri, triggers: list.clone(), state: .Active, ready: true }
+    match (try install_block("", .Keybinds, niri_keybinds(list), ask.dry)) {
+        .Err(r) => {
+            s.state = .ConfigInvalid
+            s.ready = false
+            s.code = r.code.clone()
+            s.problem = .Some(if r.code == "ERR_CONFIG_INVALID" { "ERR_CONFIG_INVALID: invalid Niri managed keybinding block" }
+                else { "ERR_CONFIG_UNREADABLE: Niri keybindings could not be written" })
+        }
+        .Ok(b) => {
+            s.detail = .Some(
+                if ask.dry { "Niri keybindings would be installed." }
+                else if !b.changed { path }
+                else if std.sys.Env.var("SHAULA_SHORTCUTS_TEST_PORTAL") is .Some(_) || niri_reload(path) { "$path\nLive Niri config reloaded." }
+                else { "$path\nBindings saved; run `niri validate -c <config> && niri msg action load-config-file`." })
+        }
+    }
+    s
+}
+
+priv fn niri_enable(ask: Ask) -> Shortcuts needs { Sys } {
+    let s = niri_query()
+    // Active blocks are applied again, which repairs the path of a Shaula that
+    // moved, for example from ~/.local/bin to /usr/bin.
+    if s.problem is .Some(_) || s.state is .Unsupported { return s }
+    niri_apply(ask, s.triggers)
+}
+
+priv fn niri_disable(ask: Ask) -> Shortcuts needs { Sys } {
+    let list = match (try triggers()) {
+        .Ok(t) => t.clone()
+        .Err(b) => { return bad_triggers(.Niri, b) }
+    }
+    let s = Shortcuts { holder: .Niri, triggers: list }
+    if niri_config().is_empty() {
+        s.detail = .Some("No managed Niri keybindings were present.")
+        return s
+    }
+    match (try remove_block("", .Keybinds, ask.dry)) {
+        .Err(r) => {
+            s.state = .ConfigInvalid
+            s.code = r.code.clone()
+            s.problem = .Some(if r.code == "ERR_CONFIG_INVALID" { "ERR_CONFIG_INVALID: invalid Niri managed keybinding block" }
+                else { "ERR_CONFIG_UNREADABLE: Niri keybindings could not be removed" })
+            return s
+        }
+        .Ok(_) => ()
+    }
+    if ask.dry {
+        s.detail = .Some("Niri keybindings would be removed.")
+        return s
+    }
+    s = niri_query()
+    if s.state is .Unsupported { s.state = .Disabled }
+    s
+}
+
+// Portal
+
+pub const PROVIDER: str = "dev.shaula.ShortcutProvider"
+pub const PROVIDER_PATH: str = "/dev/shaula/ShortcutProvider"
+
+/// `SHAULA_SHORTCUTS_TEST_PORTAL` puts a pretend state in place of the desktop.
+priv fn pretend() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("SHAULA_SHORTCUTS_TEST_PORTAL") ?? "" }
+
+priv fn portal_base() -> Shortcuts needs { std.sys.Env, std.sys.Fs } {
+    Shortcuts { holder: .Portal, autostart: autostart_installed(), triggers: (try triggers()).ok().unwrap_or(default_triggers()) }
+}
+
+/// Asks the running provider. False when it did not make sense.
+priv fn ask_provider(mut bus: Bus, mut s: Shortcuts) -> bool needs { Sys } {
+    let .Ok(m) = (try bus.call(PROVIDER, PROVIDER_PATH, PROVIDER, "GetStatus", [], 1_500_000_000)) else { return false }
+    if m.body.is_empty() { return false }
+    let d = m.body[0].clone()
+    let .Some(state) = d.under("state") else { return false }
+    let .Some(version) = d.under("portal_version") else { return false }
+    let .Some(ready) = d.under("activation_ready") else { return false }
+    let .Some(detail) = d.under("detail") else { return false }
+    let .Some(code) = d.under("error_code") else { return false }
+    let .Some(list) = d.under("triggers") else { return false }
+    s.state = bound(state.text() ?? "") ?? .Disabled
+    s.portal_version = version.count() ?? 0
+    s.ready = ready.yes() ?? false
+    s.detail = detail.text()
+    s.code = code.text() ?? ""
+    let items = list.items()
+    for n in 0..std.num.min(4, items.len()) { s.triggers[n] = items[n].text() ?? "" }
+    true
+}
+
+priv fn portal_query() -> Shortcuts needs { Sys } {
+    if (try triggers()) is .Err(b) {
+        let s = bad_triggers(.Portal, b)
+        s.autostart = autostart_installed()
+        return s
+    }
+    let s = portal_base()
+    if !pretend().is_empty() {
+        s.state = match pretend() {
+            "active" => .Active
+            "pending" => .PermissionPending
+            "denied" => .PermissionDenied
+            "reconnecting" => .Reconnecting
+            "provider-unavailable" => .ProviderUnavailable
+            "invalid" => .ConfigInvalid
+            "unsupported" => .Unsupported
+            _ => .Disabled
+        }
+        s.provider_running = !(s.state is .ProviderUnavailable) && !(s.state is .Unsupported)
+        s.ready = s.state is .Active
+        s.portal_version = if s.provider_running { 2 } else { 0 }
+        s.detail = .Some("Isolated portal adapter test state.")
+        s.code = match s.state {
+            .Unsupported => "ERR_SHORTCUTS_UNSUPPORTED"
+            .ProviderUnavailable => "ERR_SHORTCUT_PROVIDER_UNAVAILABLE"
+            .PermissionDenied => "ERR_SHORTCUT_PERMISSION_DENIED"
+            .Reconnecting => "ERR_SHORTCUT_SESSION_LOST"
+            _ => ""
+        }
+        return s
+    }
+    let answered = false
+    let bus_error: Option<str> = .None
+    match move (try Bus.open(1_000_000_000)) {
+        .Ok(bus) => {
+            if (try bus.call(BUS, "/org/freedesktop/DBus", BUS, "NameHasOwner", [.Str(PROVIDER)], 1_000_000_000)) is .Ok(m) {
+                s.provider_running = m.body.len() == 1 && m.body[0].yes() == .Some(true)
+            }
+            if s.provider_running { answered = ask_provider(mut bus, mut s) }
+            bus.close()
+        }
+        .Err(e) => { bus_error = .Some(e.message.clone()) }
+    }
+    if answered { return s }
+    let loaded = try provider_state(mut s)
+    if s.provider_running {
+        s.state = .ProviderUnavailable
+        s.code = "ERR_SHORTCUT_PROVIDER_UNAVAILABLE"
+        s.detail = .Some("The shortcut provider is running but did not return status.")
+        s.problem = .Some("ERR_SHORTCUT_PROVIDER_UNAVAILABLE: provider status unavailable")
+        return s
+    }
+    if !s.autostart {
+        s.state = .Disabled
+        s.code = ""
+        s.detail = .Some("Portal shortcuts are disabled.")
+        return s
+    }
+    if loaded is .Err(b) {
+        s.state = .ConfigInvalid
+        s.code = BAD_CONFIG
+        s.detail = .Some(b.why.clone())
+        s.problem = .Some("ERR_SHORTCUT_CONFIGURATION_INVALID: provider state is invalid")
+        return s
+    }
+    if s.state is .Unsupported { return s }
+    if s.state is .ConfigInvalid {
+        s.problem = s.detail.clone()
+        return s
+    }
+    s.state = .ProviderUnavailable
+    s.code = "ERR_SHORTCUT_PROVIDER_UNAVAILABLE"
+    s.detail = .Some(bus_error.unwrap_or("Portal shortcuts are enabled, but the provider is not running."))
+    s
+}
+
+/// Calls a method of the provider that answers nothing. `.Some` says why it failed.
+priv fn tell_provider(method: str) -> Option<str> needs { Sys } {
+    match move (try Bus.open(3_000_000_000)) {
+        .Ok(bus) => {
+            let failed: Option<str> = .None
+            if (try bus.call(PROVIDER, PROVIDER_PATH, PROVIDER, method, [], 3_000_000_000)) is .Err(e) { failed = .Some(e.message.clone()) }
+            bus.close()
+            failed
+        }
+        .Err(e) => .Some(e.message.clone())
+    }
+}
+
+priv fn autostart_text(provider: str) -> str {
+    let quoted = provider.replace("\\", "\\\\").replace("\"", "\\\"")
+    "[Desktop Entry]\nType=Application\nName=Shaula Shortcut Provider\nComment=Own Shaula's approved desktop capture shortcuts\n"
+        .concat("Exec=\"$quoted\"\nTryExec=$provider\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
+}
+
+priv fn install_autostart(provider: str) needs { std.sys.Env, std.sys.Fs } fails { Bad } {
+    let path = autostart_path()
+    let text = autostart_text(provider)
+    if (std.sys.Fs.read_text(path) ?? "") == text { return }
+    try {
+        make_dirs(parent(path), 0o700)?
+        put_file(path, text)?
+    } catch { std.sys.IoError { kind, .. } => fail Bad { why: "could not write $path: ${kind.message()}" } }
+}
+
+priv fn portal_enable(ask: Ask) -> Shortcuts needs { Sys } {
+    if !pretend().is_empty() { return portal_query() }
+    let provider = helper("SHAULA_SHORTCUT_PROVIDER", "shaula-shortcut-provider")
+    if !std.path.is_abs(provider) { provider = find_tool(provider, []) ?? "" }
+    let s = portal_base()
+    if !is_file(provider) {
+        s.state = .ProviderUnavailable
+        s.code = "ERR_SHORTCUT_PROVIDER_UNAVAILABLE"
+        s.detail = .Some("The shortcut provider executable is unavailable.")
+        s.problem = .Some("ERR_SHORTCUT_PROVIDER_UNAVAILABLE: provider executable unavailable")
+        return s
+    }
+    if ask.dry {
+        s.autostart = true
+        s.state = .PermissionPending
+        s.detail = .Some("Portal shortcut approval would be requested.")
+        return s
+    }
+    if (try install_autostart(provider)) is .Err(b) {
+        s.state = .ConfigInvalid
+        s.code = BAD_CONFIG
+        s.detail = .Some(b.why.clone())
+        s.problem = .Some("ERR_SHORTCUT_CONFIGURATION_INVALID: autostart installation failed")
+        return s
+    }
+    s = portal_query()
+    if s.provider_running && !(s.state is .ProviderUnavailable) { return s }
+
+    let _ = try delete_state(provider_path())
+    let .Some(child) = launch_child([provider], []) else {
+        s.autostart = true
+        s.state = .ProviderUnavailable
+        s.code = "ERR_SHORTCUT_PROVIDER_UNAVAILABLE"
+        s.detail = .Some("Provider launch failed.")
+        s.problem = .Some("ERR_SHORTCUT_PROVIDER_UNAVAILABLE: provider launch failed")
+        return s
+    }
+    // The provider may answer at once or wait for the user to approve.
+    for _ in 0..20 {
+        std.sys.Clock.sleep(std.time.Duration { ns: 100_000_000 })
+        s = portal_query()
+        if s.provider_running && !(s.state is .PermissionPending) && !(s.state is .Disabled) { break }
+        if (try child.try_wait()) is .Ok(.Some(_)) { s = portal_query(); break }
+    }
+    leave(move child)
+    if s.state is .Disabled {
+        s.state = .PermissionPending
+        s.detail = .Some("Waiting for desktop shortcut approval.")
+    }
+    s
+}
+
+priv fn portal_disable(ask: Ask) -> Shortcuts needs { Sys } {
+    if pretend().is_empty() { let _ = tell_provider("Stop") }
+    let removed = try forget_portal(ask.dry)
+    let s = portal_base()
+    s.autostart = ask.dry
+    s.detail = .Some(if ask.dry { "Portal shortcuts would be disabled." } else { "Portal shortcuts are disabled." })
+    if removed is .Err(b) {
+        s.autostart = autostart_installed()
+        s.state = .ConfigInvalid
+        s.code = BAD_CONFIG
+        s.detail = .Some(b.why.clone())
+        s.problem = .Some("ERR_SHORTCUT_CONFIGURATION_INVALID: portal shortcut removal failed")
+    }
+    s
+}
+
+priv fn forget_portal(dry: bool) needs { std.sys.Env, std.sys.Fs } fails { Bad } {
+    if dry { return }
+    delete_state(autostart_path())?
+    delete_state(provider_path())?
+}
+
+/// Tells a running provider to act on a change, or starts one.
+priv fn portal_tell(ask: Ask, method: str) -> Shortcuts needs { Sys } {
+    let s = portal_query()
+    if !pretend().is_empty() && method == "ApplyPreferences" { return s }
+    if !pretend().is_empty() || !s.provider_running { return portal_enable(ask) }
+    if tell_provider(method) is .Some(why) {
+        s.state = .ProviderUnavailable
+        s.code = "ERR_SHORTCUT_PROVIDER_UNAVAILABLE"
+        s.problem = .Some(why.clone())
+        return s
+    }
+    if s.state is .ConfigInvalid { s } else { portal_query() }
+}
+
+// Orchestration
+
+priv fn Shortcuts.after(move s: Shortcuts, setup: Setup) -> Shortcuts {
+    s.setup_completed = setup.completed
+    s.choice = setup.choice
+    s
+}
+
+priv fn unusable(b: Bad) -> Shortcuts { Shortcuts { state: .ConfigInvalid, code: BAD_CONFIG, problem: .Some(b.why.clone()) } }
+
+pub fn shortcuts() -> Shortcuts needs { Sys } {
+    let setup = match (try setup_state()) {
+        .Ok(s) => Setup { completed: s.completed, choice: s.choice, holder: s.holder }
+        .Err(b) => { return unusable(b) }
+    }
+    if setup.holder is .Portal || autostart_installed() { return portal_query().after(setup) }
+    let s = niri_query()
+    // Without a chosen backend, Niri only counts when it says something.
+    if setup.holder is .None && (s.state is .Unsupported || s.state is .Disabled) {
+        s = Shortcuts {}
+        if setup.choice is .Enabled {
+            s.state = .Unsupported
+            s.code = "ERR_SHORTCUTS_UNSUPPORTED"
+            s.detail = .Some("Automatic global shortcuts are unavailable on this desktop.")
+        }
+    }
+    s.after(setup)
+}
+
+/// Remembers that the user wants shortcuts, so setup does not ask again.
+priv fn Shortcuts.wanted(move s: Shortcuts, ask: Ask) -> Shortcuts needs { std.sys.Env, std.sys.Fs } {
+    if !ask.remember { return s }
+    let setup = Setup { completed: true, choice: .Enabled, holder: if s.state is .Unsupported { .None } else { s.holder } }
+    let saved = try setup.store(ask.dry)
+    s = s.after(setup)
+    if saved is .Err(b) { s.problem = .Some(b.why.clone()) }
+    s
+}
+
+/// Turns the shortcuts on: through the portal where the desktop has it, or in
+/// the Niri configuration. Neither being possible is not an error.
+pub fn enable_shortcuts(ask: Ask) -> Shortcuts needs { Sys } {
+    let s = portal_enable(ask)
+    if s.state is .Active || s.state is .PermissionPending || s.state is .PermissionDenied || s.state is .Reconnecting
+        || (s.state is .Disabled && s.problem is .None) { return s.wanted(ask) }
+    let _ = portal_disable(ask)
+    s = niri_enable(ask)
+    if s.state is .Unsupported {
+        s = Shortcuts {
+            state: .Unsupported, code: "ERR_SHORTCUTS_UNSUPPORTED"
+            detail: .Some("Automatic global shortcuts are unavailable. Desktop launcher actions remain available.")
+        }
+    }
+    s.wanted(ask)
+}
+
+pub fn disable_shortcuts(ask: Ask) -> Shortcuts needs { Sys } {
+    let portal = portal_disable(ask)
+    let niri = niri_disable(ask)
+    if portal.problem is .Some(_) { return portal }
+    if niri.problem is .Some(_) { return niri }
+    let s = Shortcuts { detail: .Some(if ask.dry { "Global shortcuts would be disabled." } else { "Global shortcuts are disabled." }) }
+    if ask.remember {
+        let setup = Setup { completed: true, choice: .Declined }
+        let saved = try setup.store(ask.dry)
+        s = s.after(setup)
+        if saved is .Err(b) { s.problem = .Some(b.why.clone()) }
+    }
+    s
+}
+
+pub fn repair_shortcuts(ask: Ask) -> Shortcuts needs { Sys } {
+    let s = shortcuts()
+    if s.problem is .Some(_) && s.state is .ConfigInvalid { return s }
+    if s.holder is .Portal {
+        s = portal_tell(ask, "Reconfigure")
+        if s.state is .Active || s.state is .PermissionPending || s.state is .PermissionDenied || s.state is .Reconnecting { return s.wanted(ask) }
+    } else if s.holder is .Niri {
+        return niri_apply(ask, s.triggers).wanted(ask)
+    }
+    enable_shortcuts(ask)
+}
+
+/// Uses new triggers from now on. Niri gets them first: when it cannot take
+/// them, the stored ones stay as they were.
+pub fn change_triggers(list: Vec<str>, ask: Ask) -> Shortcuts needs { Sys } {
+    let fresh = match (try valid_triggers(list)) {
+        .Ok(t) => t.clone()
+        .Err(b) => { return unusable(b) }
+    }
+    let setup = match (try setup_state()) {
+        .Ok(s) => Setup { completed: s.completed, choice: s.choice, holder: s.holder }
+        .Err(b) => { return unusable(b) }
+    }
+    let old = (try triggers()).ok()
+    if setup.holder is .Niri {
+        let s = niri_apply(ask, fresh).after(setup)
+        if s.problem is .Some(_) || ask.dry { return s }
+        if (try store_triggers(fresh)) is .Err(b) {
+            if old is .Some(back) { let _ = niri_apply(ask, back) }
+            return unusable(b).after(setup)
+        }
+        return s
+    }
+    if !ask.dry && (try store_triggers(fresh)) is .Err(b) { return unusable(b).after(setup) }
+    let s = shortcuts()
+    if s.problem is .Some(_) && s.state is .ConfigInvalid { return s }
+    if s.holder is .Portal && (s.autostart || s.provider_running) {
+        s = portal_tell(ask, "ApplyPreferences")
+        if s.problem is .Some(_) { return s }
+    }
+    shortcuts()
+}
+
+test "triggers have one spelling" {
+    assert trigger(" shift + control+a ")? == "Ctrl+Shift+A"
+    assert trigger("meta+PAGEUP")? == "Super+PageUp" && trigger("alt+f12")? == "Alt+F12"
+    for bad in ["", "a", "ctrl+", "ctrl+ctrl+a", "ctrl+a+b", "ctrl+f36", "ctrl+foo"] { assert (try trigger(bad)) is .Err(_) }
+    assert (try valid_triggers(["ctrl+1", "Control+1"])) is .Err(_)
+}

@@ -1,0 +1,40 @@
+namespace shaula.preview
+
+/// Where the image is on screen: `x` and `y` are its corner, and `zoom` the
+/// screen pixels each of its own takes.
+@derive(Copy, Eq)
+struct View { zoom: f64 = 1.0, x: f64 = 0.0, y: f64 = 0.0, w: f64 = 1.0, h: f64 = 1.0, fit: bool = true }
+
+fn View.image(v: View, s: Spot) -> Spot { at((s.x - v.x) / v.zoom, (s.y - v.y) / v.zoom) }
+fn View.screen(v: View, p: Spot) -> Spot { at(v.x + p.x * v.zoom, v.y + p.y * v.zoom) }
+
+/// The part of the image's plane that the window shows.
+fn View.seen(v: View) -> Area { between(v.image(at(0.0, 0.0)), v.image(at(v.w, v.h))) }
+
+/// Keeps the image whole and centred while it is set to fit.
+fn View.settle(mut v: View, image: Area) {
+    if !v.fit { return }
+    v.zoom = std.f64.clamp(std.f64.min(std.f64.max(1.0, v.w - 48.0) / image.w, std.f64.max(1.0, v.h - 48.0) / image.h), 0.05, 1.0)
+    v.centre(image)
+}
+
+fn View.centre(mut v: View, image: Area) {
+    v.x = (v.w - image.w * v.zoom) / 2.0
+    v.y = (v.h - image.h * v.zoom) / 2.0
+}
+
+fn View.actual(mut v: View, image: Area) {
+    v.fit = false
+    v.zoom = 1.0
+    v.centre(image)
+}
+
+/// Zooms around the middle of the window.
+fn View.grow(mut v: View, by: f64) {
+    v.fit = false
+    let middle = at(v.w / 2.0, v.h / 2.0)
+    let kept = v.image(middle)
+    v.zoom = std.f64.clamp(v.zoom * by, 0.05, 8.0)
+    v.x = middle.x - kept.x * v.zoom
+    v.y = middle.y - kept.y * v.zoom
+}

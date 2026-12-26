@@ -1,0 +1,143 @@
+namespace shaula.preview
+
+/// Opens an image to edit and prints one JSON object when the window closes.
+/// Exits 2 without a path, 43 when the image cannot be read (`capture` turns
+/// it into ERR_PREVIEW_INPUT_INVALID), and 44 without a display
+/// (ERR_PREVIEW_UNAVAILABLE).
+pub fn main() -> u8 needs { shaula.Sys, std.sys.Stdio } {
+    sweep()
+    let args = std.os.args()
+    let path = if !args.is_empty() { args[0].clone() } else { shaula.var("SHAULA_PREVIEW_PATH") ?? "" }
+    if path.is_empty() {
+        std.sys.Stdio.eprintln("shaula-preview requires an image path")
+        return 2
+    }
+    provide { ui.Gtk, std.Unsafe } { run(path) }
+}
+
+/// Deletes what earlier runs left: exports kept for a notification, and
+/// captures nobody saved. A day is enough for both.
+priv fn sweep() needs { shaula.Sys } {
+    sweep_folder(std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp", "shaula-preview-")
+    sweep_folder(shaula.runtime_path("captures"), "")
+}
+
+/// An empty prefix takes every PNG, so it is only for folders of Shaula's own.
+priv fn sweep_folder(dir: str, prefix: str) needs { shaula.Sys } {
+    let old = std.sys.Clock.wall().ns / 1_000_000_000 - 24 * 60 * 60
+    for std.sys.DirEntry { name, .. } in std.sys.Fs.list(dir) ?? [] {
+        if !name.starts_with(prefix) || !name.ends_with(".png") { continue }
+        let path = std.path.join(dir, name)
+        let .Ok(s) = (try std.sys.Fs.lstat(path)) else { continue }
+        if s.kind is .File && s.modified.ns / 1_000_000_000 < old { let _ = try std.sys.Fs.remove(path) }
+    }
+}
+
+/// The image to edit, or a line on stderr that says why there is none.
+priv fn opened(path: str) -> Option<shaula.Picture> needs { std.sys.Fs, std.sys.Stdio, ui.Gtk } {
+    let file = std.sys.Fs.read(path) ?? {
+        std.sys.Stdio.eprintln("Could not read $path")
+        return .None
+    }
+    let pixels = load_image(file)
+    if pixels is .None { std.sys.Stdio.eprintln("Could not recognize the image format of $path") }
+    pixels
+}
+
+priv fn run(path: str) -> u8 needs { shaula.Sys, std.sys.Stdio, ui.Gtk, std.Unsafe } {
+    let .Some(pixels) = opened(path) else { return 43 }
+    ui.give_memory_back()
+    let .Some(desk) = ui.open_desk<Act>() else { return 44 }
+    let a = build(path, move pixels, move desk)
+    while !a.done {
+        let (act, hit) = a.desk.next()
+        a.take(act, hit)
+        if !a.done && !a.desk.busy() { a.refresh() }
+    }
+    a.window.show(false)
+    a.page.styles.save()
+    shaula.say("${a.told.json()}\n")
+    // Once copied, the note on screen may still be showing the file.
+    let shown = a.told.copied && !a.told.is_saved && a.told.notified && a.told.last == "copy"
+    if is_temporary(path) && !shown { let _ = try std.sys.Fs.remove(path) }
+    0
+}
+
+priv fn Told.json(t: Told) -> str {
+    shaula.Obj.new()
+        .bool("closed", true)
+        .text("action", t.last)
+        .bool("copied", t.copied)
+        .bool("saved", t.is_saved)
+        .bool("notified", t.notified)
+        .maybe("saved_path", t.saved)
+        .end()
+}
+
+/// The size the settings ask for, within what the first screen can hold.
+priv fn window_size() -> (i32, i32) needs { std.sys.Env, ui.Gtk } {
+    let w = std.num.max(shaula.number("SHAULA_PREVIEW_WINDOW_WIDTH", 100_000, 1100).to_i32(), 900)
+    let h = std.num.max(shaula.number("SHAULA_PREVIEW_WINDOW_HEIGHT", 100_000, 720).to_i32(), 650)
+    let all = ui.screens()
+    if all.is_empty() { return (w, h) }
+    let (_, _, c) = all[0]
+    (std.num.min(w, std.num.max(c.w - 96, 900)), std.num.min(h, std.num.max(c.h - 96, 650)))
+}
+
+/// Builds the window. The first frame is drawn before it opens, at the size
+/// the canvas is about to have, so it never shows empty.
+priv fn build(path: str, move pixels: shaula.Picture, move desk: ui.Desk<Act>) -> App needs { shaula.Sys, ui.Gtk, std.Unsafe } {
+    ui.style(CSS)
+    let program = ui.Gtk.app(ui.z("dev.shaula.preview"), 32)
+    let _ = ui.Gtk.app_register(program, 0, 0)
+    let window = ui.Gtk.app_window(program).sized(900, 650)
+    ui.Gtk.window_title(window, ui.z("Shaula Preview"))
+    let (w, h) = window_size()
+    ui.Gtk.window_size(window, w, h)
+
+    let kit = Kit { desk: move desk, group: window }
+    kit.desk.close(window, .Quit)
+    kit.desk.keys(window, .Key)
+    let canvas = ui.Gtk.picture().wide()
+    ui.Gtk.vexpand(canvas, true)
+    ui.Gtk.picture_fit(canvas, 0)
+    ui.Gtk.focusable(canvas, true)
+    let _ = kit.desk.drags(canvas, .Draw)
+    ui.Gtk.gesture_button(kit.desk.drags(canvas, .Drag), 2)
+    kit.desk.moves(canvas, .Point)
+    kit.desk.scrolls(canvas, .Wheel)
+    kit.desk.watch(canvas, .Size)
+
+    let layers = ui.Gtk.overlay()
+    ui.Gtk.overlay_child(layers, canvas)
+    let (actions_box, actions) = kit.actions()
+    ui.Gtk.overlay_add(layers, actions_box)
+    let panels: Vec<Panel> = []
+    for k in KINDS {
+        let p = kit.panel(k)
+        ui.Gtk.overlay_add(layers, p.box)
+        panels.push(p)
+    }
+    let said = ui.label("").class("osd").at(.Center, .Start).margin(24, 18)
+    ui.Gtk.label_wrap(said, true)
+    ui.Gtk.label_most(said, 58)
+    ui.Gtk.targeted(said, false)
+    said.show(false)
+    ui.Gtk.overlay_add(layers, said)
+
+    let (header, bar) = kit.bar(copies_too())
+    ui.Gtk.window_child(window, ui.column(0).with(header).with(layers))
+
+    let album = Album {}
+    let photo = album.add(move pixels)
+    let page = Page { album, sheet: Sheet { photo }, styles: load_styles() }
+    let faces = kit.faces
+    let desk = kit.desk
+    desk.w = w
+    desk.h = h - 56
+    let a = App { desk, window, layers, canvas, bar, actions, actions_box, panels, faces, icons: icon_folder(), said, page, path: path.clone() }
+    a.refresh()
+    ui.Gtk.window_present(window)
+    let _ = ui.Gtk.focus(canvas)
+    a
+}

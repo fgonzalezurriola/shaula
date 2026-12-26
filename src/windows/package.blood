@@ -1,0 +1,10 @@
+/// The launcher and Settings. `ffi` is empty: it only lets their `main` open
+/// the memory in which `ui` receives GTK's events.
+Package {
+    name: "windows"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "shaula" }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

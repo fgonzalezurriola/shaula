@@ -1,0 +1,442 @@
+namespace shaula
+
+/// How window rules find Preview.
+pub const PREVIEW_ID: str = "dev.shaula.preview"
+pub const PREVIEW_TITLE: str = "Shaula Preview"
+
+/// What happens after a capture of one mode.
+@derive(Copy, Eq)
+pub struct After { pub skip_preview: bool = false, pub copy: bool = true, pub save: bool = false }
+
+/// The capture modes that have their own section in the configuration.
+@derive(Copy, Eq)
+pub enum Mode { Quick, Area, Fullscreen, AllScreens }
+
+pub fn Mode.index(m: Mode) -> u64 {
+    match m {
+        .Quick => 0
+        .Area => 1
+        .Fullscreen => 2
+        .AllScreens => 3
+    }
+}
+
+pub struct Config {
+    pub region_mode: str = "frozen"
+    pub save_folder: str = DEFAULT_FOLDER
+    pub filename_template: str = DEFAULT_TEMPLATE
+    /// By `Mode.index`.
+    pub after: [After; 4]
+    pub notify_success: bool = true
+    pub notify_errors: bool = true
+    pub notify_thumbnails: bool = true
+    pub window_mode: str = "floating"
+    pub focused: bool = true
+    pub close_on_save: bool = true
+    pub width: u32 = 1100
+    pub height: u32 = 720
+    pub column_display: str = "normal"
+    pub x: Option<i32> = .None
+    pub y: Option<i32> = .None
+    pub relative_to: str = "top-left"
+}
+
+pub fn Config.new() -> Config {
+    let ask = After {}
+    let done = After { skip_preview: true, save: true }
+    Config { after: [ask, ask, done, done] }
+}
+
+pub fn Config.for_mode(c: Config, m: Mode) -> After { c.after[m.index()] }
+
+/// Every key in the order the file has them, and the `config save` flag that
+/// sets it. Reading, writing and the flags all go through this table, so a
+/// key cannot exist in only one of them.
+priv struct Key { path: str, flag: str }
+
+priv fn keys() -> Vec<Key> {
+    let out: Vec<Key> = []
+    let add = "capture.region_capture_mode --region-mode
+        capture.after.save_folder --save-folder
+        capture.after.filename_template --filename-template
+        capture.after.quick.skip_preview --after-quick-skip-preview
+        capture.after.quick.copy_to_clipboard --after-quick-copy
+        capture.after.quick.save_to_folder --after-quick-save
+        capture.after.area.skip_preview --after-area-skip-preview
+        capture.after.area.copy_to_clipboard --after-area-copy
+        capture.after.area.save_to_folder --after-area-save
+        capture.after.fullscreen.skip_preview --after-fullscreen-skip-preview
+        capture.after.fullscreen.copy_to_clipboard --after-fullscreen-copy
+        capture.after.fullscreen.save_to_folder --after-fullscreen-save
+        capture.after.all_screens.skip_preview --after-all-screens-skip-preview
+        capture.after.all_screens.copy_to_clipboard --after-all-screens-copy
+        capture.after.all_screens.save_to_folder --after-all-screens-save
+        notifications.success --notifications-success
+        notifications.errors --notifications-errors
+        notifications.thumbnails --notifications-thumbnails
+        preview.window.mode --preview-mode
+        preview.window.focused --focused
+        preview.window.close_preview_on_save --close-preview-on-save
+        preview.window.width --width
+        preview.window.height --height
+        preview.window.default_column_display --default-column-display
+        preview.window.floating_position.x --floating-x
+        preview.window.floating_position.y --floating-y
+        preview.window.floating_position.relative_to --floating-relative-to"
+    for line in add.lines() {
+        let w = line.split_whitespace()
+        out.push(Key { path: w[0].clone(), flag: w[1].clone() })
+    }
+    out
+}
+
+priv fn section_of(path: str) -> str {
+    match (try path.rsplit_once(".")) {
+        .Ok(p) => p.before.clone()
+        .Err(_) => ""
+    }
+}
+
+priv fn name_of(path: str) -> str {
+    match (try path.rsplit_once(".")) {
+        .Ok(p) => p.after.clone()
+        .Err(_) => path.clone()
+    }
+}
+
+/// The sections in file order.
+priv fn sections() -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys() {
+        let s = section_of(k.path)
+        if !out.contains(s) { out.push(s) }
+    }
+    out
+}
+
+priv fn one_of(v: str, words: str) -> bool { words.split(" ").contains(v) }
+
+/// The text between the quotes of a TOML string. Escapes are refused: no
+/// valid value needs one.
+priv fn unquote(raw: str) -> Option<str> {
+    if raw.len() < 2 || !raw.starts_with("\"") || !raw.ends_with("\"") { return .None }
+    let s = raw[1..raw.len() - 1]
+    if s.contains("\"") || s.contains("\\") { .None } else { .Some(s.clone()) }
+}
+
+priv fn yes_no(raw: str) -> Option<bool> {
+    match raw {
+        "true" => .Some(true)
+        "false" => .Some(false)
+        _ => .None
+    }
+}
+
+/// Sets the key at `path` from its TOML text. False leaves the key as it was:
+/// the key is unknown or the value is not one it can have.
+pub fn Config.put(mut c: Config, path: str, raw: str) -> bool {
+    let text = unquote(raw) ?? ""
+    let on = yes_no(raw)
+    let modes = ["quick", "area", "fullscreen", "all_screens"]
+    for i in 0..4 {
+        if section_of(path) != "capture.after.${modes[i]}" { continue }
+        let .Some(v) = on else { return false }
+        match name_of(path) {
+            "skip_preview" => { c.after[i].skip_preview = v }
+            "copy_to_clipboard" => { c.after[i].copy = v }
+            "save_to_folder" => { c.after[i].save = v }
+            _ => { return false }
+        }
+        return true
+    }
+    match path {
+        "capture.region_capture_mode" => { if !one_of(text, "live frozen") { return false }; c.region_mode = text }
+        "capture.after.save_folder" => { if !valid_folder(text) || text.len() > 4095 { return false }; c.save_folder = text }
+        "capture.after.filename_template" => { if !valid_template(text) { return false }; c.filename_template = text }
+        "preview.window.mode" => {
+            if !one_of(text, "auto tiling floating maximized maximized-to-edges fullscreen") { return false }
+            c.window_mode = text
+        }
+        "preview.window.default_column_display" => { if !one_of(text, "normal tabbed") { return false }; c.column_display = text }
+        "preview.window.floating_position.relative_to" => {
+            if !one_of(text, "top-left top-right bottom-left bottom-right center") { return false }
+            c.relative_to = text
+        }
+        "preview.window.width" => { let .Some(n) = size32(raw) else { return false }; c.width = n }
+        "preview.window.height" => { let .Some(n) = size32(raw) else { return false }; c.height = n }
+        "preview.window.floating_position.x" => { let .Some(n) = int32(raw) else { return false }; c.x = .Some(n) }
+        "preview.window.floating_position.y" => { let .Some(n) = int32(raw) else { return false }; c.y = .Some(n) }
+        "notifications.success" => { let .Some(v) = on else { return false }; c.notify_success = v }
+        "notifications.errors" => { let .Some(v) = on else { return false }; c.notify_errors = v }
+        "notifications.thumbnails" => { let .Some(v) = on else { return false }; c.notify_thumbnails = v }
+        "preview.window.focused" => { let .Some(v) = on else { return false }; c.focused = v }
+        "preview.window.close_preview_on_save" => { let .Some(v) = on else { return false }; c.close_on_save = v }
+        _ => { return false }
+    }
+    true
+}
+
+/// The TOML text of the key at `path`, which is its JSON text too. `.None`
+/// for a floating position nobody set.
+pub fn Config.at(c: Config, path: str) -> Option<str> {
+    let modes = ["quick", "area", "fullscreen", "all_screens"]
+    for i in 0..4 {
+        if section_of(path) != "capture.after.${modes[i]}" { continue }
+        let a = c.after[i]
+        return match name_of(path) {
+            "skip_preview" => .Some("${a.skip_preview}")
+            "copy_to_clipboard" => .Some("${a.copy}")
+            _ => .Some("${a.save}")
+        }
+    }
+    match path {
+        "capture.region_capture_mode" => .Some(quote(c.region_mode))
+        "capture.after.save_folder" => .Some(quote(c.save_folder))
+        "capture.after.filename_template" => .Some(quote(c.filename_template))
+        "preview.window.mode" => .Some(quote(c.window_mode))
+        "preview.window.default_column_display" => .Some(quote(c.column_display))
+        "preview.window.floating_position.relative_to" => .Some(quote(c.relative_to))
+        "preview.window.width" => .Some("${c.width}")
+        "preview.window.height" => .Some("${c.height}")
+        "preview.window.floating_position.x" => if c.x is .Some(n) { .Some("$n") } else { .None }
+        "preview.window.floating_position.y" => if c.y is .Some(n) { .Some("$n") } else { .None }
+        "notifications.success" => .Some("${c.notify_success}")
+        "notifications.errors" => .Some("${c.notify_errors}")
+        "notifications.thumbnails" => .Some("${c.notify_thumbnails}")
+        "preview.window.focused" => .Some("${c.focused}")
+        "preview.window.close_preview_on_save" => .Some("${c.close_on_save}")
+        _ => .None
+    }
+}
+
+/// Sets a key from its `config save` flag. False when the flag or its value
+/// is not one of the public ones.
+pub fn Config.set_flag(mut c: Config, flag: str, value: str) -> bool {
+    for k in keys() {
+        if k.flag != flag { continue }
+        if value == "null" && flag == "--floating-x" { c.x = .None; return true }
+        if value == "null" && flag == "--floating-y" { c.y = .None; return true }
+        let is_text = Config.new().at(k.path) is .Some(v) && v.starts_with("\"")
+        return c.put(k.path, if is_text { "\"$value\"" } else { value.clone() })
+    }
+    false
+}
+
+/// The `config save` arguments that store all of `c`.
+pub fn Config.flags(c: Config) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in keys() {
+        out.push(k.flag.clone())
+        let v = c.at(k.path) ?? "null"
+        out.push(unquote(v) ?? v.clone())
+    }
+    out
+}
+
+/// A capture that is not previewed, copied nor saved would be lost.
+pub fn Config.valid(c: Config) -> bool {
+    for a in c.after { if a.skip_preview && !a.copy && !a.save { return false } }
+    true
+}
+
+pub fn config_path() -> Option<str> needs { std.sys.Env } {
+    if var("SHAULA_CONFIG_FILE") is .Some(p) { return .Some(p.clone()) }
+    if config_dir() is .Some(dir) { .Some(std.path.join(dir, "shaula/config.toml")) } else { .None }
+}
+
+/// Where the comment of a line starts: a `#` outside quotes.
+priv fn comment_at(line: str) -> u64 {
+    let quoted = false
+    let skip = false
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if skip { skip = false; continue }
+        if c == '\\' && quoted { skip = true; continue }
+        if c == '"' { quoted = !quoted }
+        if c == '#' && !quoted { return i }
+    }
+    line.len()
+}
+
+priv fn header(line: str) -> Option<str> {
+    let s = line[0..comment_at(line)].trim()
+    if s.len() < 3 || !s.starts_with("[") || !s.ends_with("]") { return .None }
+    let name = s[1..s.len() - 1].trim()
+    if sections().contains(name) { .Some(name) } else { .None }
+}
+
+/// The configuration the file holds. It is a strict subset of TOML: a section
+/// or key that Shaula does not know refuses the whole file.
+pub fn parse_config(text: str) -> Option<Config> {
+    let c = Config.new()
+    let section = ""
+    for raw in text.split("\n") {
+        let line = raw[0..comment_at(raw)].trim()
+        if line.is_empty() { continue }
+        if line.starts_with("[") {
+            let .Some(name) = header(line) else { return .None }
+            section = name.clone()
+            continue
+        }
+        let .Ok(kv) = (try line.split_once("=")) else { return .None }
+        if !c.put("$section.${kv.before.trim()}", kv.after.trim()) { return .None }
+    }
+    if c.valid() { .Some(c) } else { .None }
+}
+
+pub struct Loaded { pub config: Config, pub found: bool }
+
+/// The user's configuration, or the defaults when there is no file. Fails
+/// ERR_CONFIG_INVALID or ERR_CONFIG_UNREADABLE.
+pub fn load_config(path: Option<str>) -> Loaded needs { std.sys.Fs } fails { Refused } {
+    let .Some(at) = path else { return Loaded { config: Config.new(), found: false } }
+    if !exists(at) { return Loaded { config: Config.new(), found: false } }
+    let .Ok(raw) = (try std.sys.Fs.read_regular_bounded(at, 65536)) else {
+        fail refused("ERR_CONFIG_UNREADABLE", "configuration file is unreadable")
+    }
+    match parse_config(raw.to_str() ?? "?") {
+        .Some(c) => Loaded { config: c.clone(), found: true }
+        .None => fail refused("ERR_CONFIG_INVALID", "invalid configuration file")
+    }
+}
+
+/// The user's configuration when it can be read, or the defaults.
+pub fn config_or_default() -> Config needs { std.sys.Env, std.sys.Fs } {
+    match (try load_config(config_path())) {
+        .Ok(l) => l.config.clone()
+        .Err(_) => Config.new()
+    }
+}
+
+priv fn push_line(mut out: str, line: str) {
+    if !out.is_empty() && !out.ends_with("\n") { out.push("\n") }
+    out.push(line)
+    out.push("\n")
+}
+
+priv fn push_missing(mut out: str, c: Config, section: str, seen: Vec<str>) {
+    for k in keys() {
+        if section_of(k.path) != section || seen.contains(k.path) { continue }
+        if c.at(k.path) is .Some(v) { push_line(mut out, "${name_of(k.path)} = $v") }
+    }
+}
+
+/// `text` with every key set to what `c` holds. Comments, blank lines and the
+/// order of the user's file stay; keys and sections it lacks are added.
+pub fn patch_config(text: str, c: Config) -> str {
+    let out = ""
+    let section = ""
+    let seen: Vec<str> = []
+    let found: Vec<str> = []
+    let lines = text.split("\n")
+    if text.is_empty() || text.ends_with("\n") { let _ = lines.try_pop() }
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        if header(line) is .Some(name) {
+            push_missing(mut out, c, section, seen)
+            section = name.clone()
+            seen = []
+            found.push(name.clone())
+        } else if (try line.find("=")) is .Ok(eq) && !section.is_empty() {
+            let path = "$section.${line[0..eq].trim()}"
+            if keys().any({ k => k.path == path }) {
+                seen.push(path.clone())
+                let .Some(v) = c.at(path) else { continue }
+                let from = line.skip_bytes(eq + 1, { b => b == ' ' || b == '\t' })
+                let to = std.num.max(from, line[0..comment_at(line)].trim_end().len())
+                line = "${line[0..from]}$v${line[to..]}"
+            }
+        }
+        out.push(line)
+        if i + 1 < lines.len() || text.ends_with("\n") { out.push("\n") }
+    }
+    push_missing(mut out, c, section, seen)
+    for name in sections() {
+        if found.contains(name) { continue }
+        if !out.is_empty() { push_line(mut out, "") }
+        push_line(mut out, "[$name]")
+        push_missing(mut out, c, name, [])
+    }
+    out
+}
+
+/// Stores `c`, keeping the user's comments and the last five versions of the file.
+pub fn save_config(path: str, c: Config) needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
+    if !c.valid() { fail refused("ERR_CONFIG_INVALID", "invalid configuration") }
+    let old = if exists(path) {
+        std.sys.Fs.read_text(path) ?? { fail refused("ERR_CONFIG_UNREADABLE", "configuration file is unreadable") }
+    } else { "" }
+    let text = patch_config(old, c)
+    if exists(path) && text == old { return }
+    try { let _ = replace_file(path, text)? } catch {
+        std.sys.IoError { .. } => fail refused("ERR_CONFIG_UNREADABLE", "configuration file is unreadable")
+    }
+    let kept = backups_of(path)
+    for i in 5..std.num.max(5, kept.len()) { let _ = try std.sys.Fs.remove(kept[i]) }
+}
+
+/// Adds the keys of one section to `o`.
+priv fn with_section(move o: Obj, c: Config, section: str) -> Obj {
+    for k in keys() {
+        if section_of(k.path) == section { o = o.raw(name_of(k.path), c.at(k.path) ?? "null") }
+    }
+    o
+}
+
+/// The public JSON of the configuration.
+pub fn Config.json(c: Config) -> str {
+    let after = with_section(Obj.new(), c, "capture.after")
+    for m in ["quick", "area", "fullscreen", "all_screens"] {
+        after = after.raw(m, with_section(Obj.new(), c, "capture.after.$m").end())
+    }
+    let window = with_section(Obj.new().text("app_id", PREVIEW_ID).text("title", PREVIEW_TITLE), c, "preview.window")
+        .raw("floating_position", with_section(Obj.new(), c, "preview.window.floating_position").end())
+    Obj.new()
+        .raw("capture", with_section(Obj.new(), c, "capture").raw("after", after.end()).end())
+        .raw("notifications", with_section(Obj.new(), c, "notifications").end())
+        .raw("preview", Obj.new().raw("window", window.end()).end())
+        .end()
+}
+
+/// The variables Preview reads its settings from, for every way it is started.
+pub fn Config.preview_vars(c: Config) -> Vec<(str, str)> {
+    [
+        ("SHAULA_PREVIEW_CLOSE_ON_SAVE", bit(c.close_on_save))
+        ("SHAULA_PREVIEW_WINDOW_WIDTH", "${c.width}")
+        ("SHAULA_PREVIEW_WINDOW_HEIGHT", "${c.height}")
+        ("SHAULA_SAVE_FOLDER", c.save_folder.clone())
+        ("SHAULA_FILENAME_TEMPLATE", c.filename_template.clone())
+        ("SHAULA_NOTIFY_SUCCESS", bit(c.notify_success))
+        ("SHAULA_NOTIFY_ERRORS", bit(c.notify_errors))
+        ("SHAULA_NOTIFY_THUMBNAILS", bit(c.notify_thumbnails))
+    ]
+}
+
+priv fn bit(on: bool) -> str { if on { "1" } else { "0" } }
+
+test "a file keeps its comments and order when a key changes" {
+    let old = "# mine\n[preview.window]\nwidth = 900 # narrow\n\n[capture]\nregion_capture_mode = \"live\"\n"
+    let c = parse_config(old).unwrap_or(Config.new())
+    assert c.width == 900 && c.region_mode == "live"
+    c.width = 1000
+    let text = patch_config(old, c)
+    assert text.starts_with("# mine\n[preview.window]\nwidth = 1000 # narrow\n")
+    assert patch_config(text, c) == text
+    let back = parse_config(text).unwrap_or(Config.new())
+    assert back.width == 1000 && back.region_mode == "live"
+}
+
+test "unknown keys and lost captures are refused" {
+    assert parse_config("[capture]\nx = 1\n") is .None
+    assert parse_config("[capture.after.quick]\nskip_preview = true\ncopy_to_clipboard = false\n") is .None
+    assert parse_config("") is .Some(_)
+}
+
+test "every key can be read back from its flag" {
+    let c = Config.new()
+    c.x = .Some(-4)
+    let d = Config.new()
+    let f = c.flags()
+    for i in 0..f.len() / 2 { assert d.set_flag(f[i * 2], f[i * 2 + 1]) }
+    assert d.x == .Some(-4) && d.y == .None && d.flags() == f
+}

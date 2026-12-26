@@ -1,0 +1,183 @@
+namespace shaula.preview
+
+/// What has a style of its own, and a panel to change it.
+@derive(Copy, Eq)
+enum Kind { Arrow, Frame, Pen, Marker, Words, Ruler, Light, Eraser }
+
+/// How a kind of thing looks. `width` is the size of text and of the eraser;
+/// the rest only means something to some kinds.
+@derive(Copy, Eq)
+struct Style {
+    color: Color
+    width: f64
+    dash: Dash = .Solid
+    round: bool = false
+    filled: bool = false
+    side: Side = .Left
+    sketch: bool = false
+}
+
+const ORANGE: Color = Color { r: 0.9921568627450981, g: 0.4627450980392157, b: 0.011764705882352941, a: 1.0 }
+const YELLOW: Color = Color { r: 1.0, g: 0.8431372549019608, b: 0.35294117647058826, a: 0.3 }
+
+const KINDS: [Kind; 8] = [.Arrow, .Frame, .Pen, .Marker, .Words, .Ruler, .Light, .Eraser]
+
+fn Kind.first(k: Kind) -> Style {
+    let s = Style { color: ORANGE, width: k.usual() }
+    match k {
+        .Frame => Style { dash: .Dashed, round: true, ..s }
+        .Marker => Style { color: YELLOW, ..s }
+        _ => s
+    }
+}
+
+priv fn Kind.usual(k: Kind) -> f64 {
+    match k {
+        .Arrow | .Frame => 3.5
+        .Pen | .Light => 3.0
+        .Marker => 18.0
+        .Words => 24.0
+        .Ruler => 2.0
+        .Eraser => 14.0
+    }
+}
+
+/// The least and most `width` may be.
+fn Kind.widths(k: Kind) -> (f64, f64) {
+    match k {
+        .Arrow | .Frame => (1.0, 12.0)
+        .Pen => (1.0, 24.0)
+        .Marker => (4.0, 48.0)
+        .Words => (TEXT_MIN, TEXT_MAX)
+        .Ruler => (1.0, 8.0)
+        .Light => (0.0, 16.0)
+        .Eraser => (8.0, 48.0)
+    }
+}
+
+/// The least opacity, for the kinds that let it be chosen.
+fn Kind.faintest(k: Kind) -> Option<f64> {
+    match k {
+        .Pen => .Some(0.1)
+        .Marker => .Some(0.05)
+        _ => .None
+    }
+}
+
+/// The state file's name for each kind and for its width. Both are read by
+/// every version of Shaula, so they cannot change.
+priv fn Kind.group(k: Kind) -> str {
+    match k {
+        .Arrow => "arrow-line"
+        .Frame => "rectangle"
+        .Pen => "pen"
+        .Marker => "highlight"
+        .Words => "text"
+        .Ruler => "measure"
+        .Light => "spotlight"
+        .Eraser => "eraser"
+    }
+}
+
+priv fn Kind.width_key(k: Kind) -> str {
+    match k {
+        .Words => "font-size"
+        .Light => "border-width"
+        .Eraser => "size"
+        _ => "stroke-width"
+    }
+}
+
+const DASHES: [(str, Dash); 3] = [("solid", .Solid), ("dashed", .Dashed), ("dotted", .Dotted)]
+const SIDES: [(str, Side); 3] = [("left", .Left), ("center", .Center), ("right", .Right)]
+
+/// The style each kind of thing starts with, kept between runs.
+struct Styles { all: Vec<Style>, changed: Vec<bool> }
+
+priv fn Kind.slot(k: Kind) -> u64 {
+    match k {
+        .Arrow => 0
+        .Frame => 1
+        .Pen => 2
+        .Marker => 3
+        .Words => 4
+        .Ruler => 5
+        .Light => 6
+        .Eraser => 7
+    }
+}
+
+fn Styles.of(s: Styles, k: Kind) -> Style { s.all[k.slot()] }
+
+/// Whether it was different before.
+fn Styles.set(mut s: Styles, k: Kind, to: Style) -> bool {
+    if s.all[k.slot()] == to { return false }
+    s.all[k.slot()] = to
+    s.changed[k.slot()] = true
+    true
+}
+
+/// Uses a style without making it the one to remember.
+fn Styles.borrow(mut s: Styles, k: Kind, to: Style) { s.all[k.slot()] = to }
+
+fn styles_path() -> str needs { std.sys.Env } { std.path.join(shaula.state_dir(), "shaula/preview-tool-hud.ini") }
+
+fn load_styles() -> Styles needs { std.sys.Env, std.sys.Fs } {
+    let s = Styles { all: [k.first() for k in KINDS], changed: Vec.filled(8, false) }
+    let file = shaula.Ini.load(styles_path()) ?? { return s }
+    for k in KINDS { s.borrow(k, k.read(file)) }
+    s
+}
+
+/// Anything missing or not understood keeps the built-in value.
+priv fn Kind.read(k: Kind, file: shaula.Ini) -> Style {
+    let s = k.first()
+    if file.get(k.group(), if k == .Light { "border-color" } else { "color" }) is .Some(t) && parse_color(t) is .Some(c) { s.color = c.alpha(s.color.a) }
+    let (low, high) = k.widths()
+    if file.get(k.group(), k.width_key()) is .Some(t) && (try std.num.parse_f64(t)) is .Ok(w) { s.width = std.f64.clamp(w, low, high) }
+    if k.faintest() is .Some(least) && file.get(k.group(), "opacity") is .Some(t) && (try std.num.parse_f64(t)) is .Ok(o) { s.color.a = std.f64.clamp(o, least, 1.0) }
+    if file.get(k.group(), "stroke-style") is .Some(t) { for (name, d) in DASHES { if t == name && (k == .Arrow || d != .Dotted) { s.dash = d } } }
+    if file.get(k.group(), "alignment") is .Some(t) { for (name, a) in SIDES { if t == name { s.side = a } } }
+    if file.get(k.group(), "filled") is .Some(t) { s.filled = t == "true" || t == "1" }
+    if file.get(k.group(), "corners") is .Some(t) { s.round = t != "square" }
+    if file.get(k.group(), "shape") is .Some(t) { s.round = t == "rounded" }
+    if file.get(k.group(), "font-mode") is .Some(t) { s.sketch = t == "sketch" }
+    s
+}
+
+priv fn Kind.write(k: Kind, mut file: shaula.Ini, s: Style) {
+    let g = k.group()
+    if k != .Eraser { file.set(g, if k == .Light { "border-color" } else { "color" }, s.color.hex()) }
+    file.set(g, k.width_key(), "${s.width}")
+    if k.faintest() is .Some(_) { file.set(g, "opacity", "${s.color.a}") }
+    if k == .Arrow || k == .Frame { for (name, d) in DASHES { if s.dash == d { file.set(g, "stroke-style", name) } } }
+    if k == .Frame {
+        file.set(g, "filled", if s.filled { "true" } else { "false" })
+        file.set(g, "corners", if s.round { "rounded" } else { "square" })
+    }
+    if k == .Light { file.set(g, "shape", if s.round { "rounded" } else { "sharp" }) }
+    if k == .Words {
+        file.set(g, "font-mode", if s.sketch { "sketch" } else { "normal" })
+        for (name, a) in SIDES { if s.side == a { file.set(g, "alignment", name) } }
+    }
+}
+
+/// Writes only the kinds that changed over what is stored now, under a lock,
+/// so two previews open at once do not undo each other.
+fn Styles.save(mut s: Styles) needs { shaula.Sys, std.sys.Stdio } {
+    if !(s.changed.any { c => c }) { return }
+    let path = styles_path()
+    let _ = try shaula.make_dirs(shaula.parent(path), 0o700)
+    let held = shaula.lock_file("$path.lock")
+    let file = shaula.Ini.load(path) ?? shaula.Ini.new()
+    file.set("meta", "version", "1")
+    for i in 0u64..8 { if s.changed[i] { KINDS[i].write(mut file, s.all[i]) } }
+    if (try file.save(path)) is .Err(_) { std.sys.Stdio.eprintln("shaula-preview could not save tool defaults") } else { s.changed = Vec.filled(8, false) }
+    if move held is .Some(fd) { std.sys.close_quiet(move fd) }
+}
+
+fn parse_color(t: str) -> Option<Color> {
+    if t.len() != 7 || !t.starts_with("#") { return .None }
+    let n = std.num.parse_u64_radix(t[1..], 16) ?? { return .None }
+    .Some(Color { r: (n / 65536).to_f64() / 255.0, g: (n / 256 % 256).to_f64() / 255.0, b: (n % 256).to_f64() / 255.0, a: 1.0 })
+}

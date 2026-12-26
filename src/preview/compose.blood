@@ -1,0 +1,354 @@
+namespace shaula.preview
+
+// The two dialogs that make the canvas bigger. They change nothing until they
+// are accepted, and then the whole result is checked before the page is
+// touched, so a refusal never leaves half an edit.
+
+const NONE: ui.Obj = ui.Obj { at: 0 }
+
+/// An image waiting to be added.
+struct Item { name: str, pixels: shaula.Picture, image: ui.Image }
+
+/// What the buttons of the first dialog do.
+@derive(Copy)
+enum Compose { Answer, Look, Files, Chosen, Clipboard, Recent, Up(u64), Down(u64), Remove(u64) }
+
+/// The dialog that adds images beside the screenshot. Open while `window` is
+/// a widget.
+struct Composer {
+    window: ui.Obj = NONE
+    accept: ui.Obj = NONE
+    paste: ui.Obj = NONE
+    old: ui.Obj = NONE
+    add_old: ui.Obj = NONE
+    list: ui.Obj = NONE
+    /// Direction, gap, alignment and size.
+    options: Vec<ui.Obj> = []
+    view: ui.Obj = NONE
+    said: ui.Obj = NONE
+    recent: Vec<str> = []
+    items: Vec<Item> = []
+}
+
+/// The dialog that adds empty space.
+struct Room { window: ui.Obj = NONE, right: ui.Obj = NONE, bottom: ui.Obj = NONE, ground: ui.Obj = NONE }
+
+const MAX_ITEMS: u64 = 4
+const MAX_CANVAS: u64 = 64_000_000
+
+/// Why a canvas cannot be made, for the user to read.
+struct Refusal { why: str }
+
+/// How images are laid out: next to each other or stacked, `gap` apart, at the
+/// start, middle or end of the line, and maybe all as wide as the widest.
+@derive(Copy)
+struct Layout { across: bool = false, gap: u64 = 8, align: u64 = 0, even: bool = false }
+
+/// A canvas and where on it each image goes.
+struct Plan { w: u64, h: u64, spots: Vec<Area> }
+
+/// Width and height as length along the line and across it, or back.
+priv fn Layout.turn(l: Layout, w: u64, h: u64) -> (u64, u64) { if l.across { (w, h) } else { (h, w) } }
+
+/// Places images after what the canvas already has.
+fn Layout.plan(l: Layout, w: u64, h: u64, items: [(u64, u64)]) -> Plan fails { Refusal } {
+    if items.is_empty() || items.len() > MAX_ITEMS { fail Refusal { why: "Choose between one and four valid images." } }
+    let (long, wide) = l.turn(w, h)
+    let widest = wide
+    let pixels: u64 = 0
+    for (iw, ih) in items {
+        if !fits(iw, ih, MAX_PIXELS) { fail Refusal { why: "An image is invalid or exceeds 16,384 px or 32 MP." } }
+        pixels += iw * ih
+        let (_, across) = l.turn(iw, ih)
+        widest = std.num.max(widest, across)
+    }
+    if pixels > MAX_CANVAS { fail Refusal { why: "Selected images exceed the 64 MP composition budget." } }
+    let sizes: Vec<(u64, u64)> = []
+    for (iw, ih) in items {
+        let (n, across) = l.turn(iw, ih)
+        let size = if l.even { (std.num.max((n * widest + across / 2) / across, 1), widest) } else { (n, across) }
+        let (n, across) = size
+        long += l.gap + n
+        wide = std.num.max(wide, across)
+        sizes.push(size)
+    }
+    let (cw, ch) = l.turn(long, wide)
+    if !fits(cw, ch, MAX_CANVAS) { fail Refusal { why: "The composed canvas exceeds 16,384 px or 64 MP." } }
+    let spots: Vec<Area> = []
+    let (next, _) = l.turn(w, h)
+    for (n, across) in sizes {
+        next += l.gap
+        let side = (wide - across).to_f64() * l.align.to_f64() / 2.0
+        let (long, wide) = (n.to_f64(), across.to_f64())
+        spots.push(if l.across { Area { x: next.to_f64(), y: side, w: long, h: wide } } else { Area { x: side, y: next.to_f64(), w: wide, h: long } })
+        next += n
+    }
+    Plan { w: cw, h: ch, spots }
+}
+
+/// The picture at the top left of a bigger one, the rest a shade of grey.
+priv fn enlarged(p: shaula.Picture, w: u64, h: u64, shade: u8) -> shaula.Picture {
+    let n = p.channels
+    let data: Vec<u8> = Vec.filled(w * h * n, shade)
+    for y in 0..p.h { for i in 0..p.w * n { data[y * w * n + i] = p.data[y * p.w * n + i] } }
+    if n == 4 {
+        for y in 0..h { for x in (if y < p.h { p.w } else { 0 })..w { data[(y * w + x) * 4 + 3] = 255 } }
+    }
+    shaula.Picture { w, h, channels: n, data }
+}
+
+/// Makes the canvas bigger as an edit of its own.
+priv fn Page.enlarge(mut g: Page, w: u64, h: u64, shade: u8, what: str) {
+    g.step(what)
+    g.area = .None
+    let next = enlarged(g.pixels(), w, h, shade)
+    g.sheet.photo = g.album.add(move next)
+}
+
+/// A dialog over the window, with a way out and a way on.
+priv fn App.sheet(mut a: App, title: str, yes: str, move act: Act) -> (ui.Obj, ui.Obj, ui.Obj) needs { ui.Gtk } {
+    let w = ui.Gtk.sheet(ui.z(title), a.window, 1, 0)
+    let _ = ui.Gtk.dialog_button(w, ui.z("Cancel"), -6)
+    let ok = ui.Gtk.dialog_button(w, ui.z(yes), -3).class("suggested-action")
+    a.desk.answer(w, move act)
+    let area = ui.Gtk.sheet_area(w).margin(16, 12)
+    ui.Gtk.gap(area, 12)
+    (w, ok, area)
+}
+
+priv fn named(name: str, control: ui.Obj) -> ui.Obj needs { ui.Gtk } { ui.column(4).with(ui.text(name, false).class("dim-label")).with(control) }
+
+fn App.ask_images(mut a: App) needs { shaula.Sys, ui.Gtk } {
+    a.close_composer()
+    let (window, accept, area) = a.sheet("Add images and expand canvas", "Apply", .Compose(.Answer))
+    ui.Gtk.window_size(window, 720, 620)
+    let paste = a.desk.click(ui.button("Add clipboard"), .Compose(.Clipboard))
+    let recent = shaula.recent_captures()
+    let old = ui.drop_down([shaula.base(p) for p in recent], 0).wide()
+    let add_old = a.desk.click(ui.button("Add recent"), .Compose(.Recent))
+    let _ = area.with(ui.row(8).with(a.desk.click(ui.button("Choose files…"), .Compose(.Files))).with(paste).with(old).with(add_old))
+    let list = ui.Gtk.list_box().class("boxed-list")
+    ui.Gtk.vexpand(list, true)
+    let row = ui.row(12)
+    let options: Vec<ui.Obj> = []
+    let choices: [(str, Vec<str>, u32); 4] = [
+        ("Layout", ["Vertical", "Horizontal"], 0)
+        ("Gap", ["0 px", "8 px", "16 px", "32 px"], 1)
+        ("Alignment", ["Start", "Center", "End"], 0)
+        ("Sizing", ["Original size", "Match width / height"], 0)
+    ]
+    for (name, values, first) in choices {
+        let d = a.desk.changed(ui.drop_down(values, first), c"notify::selected", .Compose(.Look))
+        options.push(d)
+        let _ = row.with(named(name, d))
+    }
+    let view = ui.Gtk.picture().sized(-1, 190)
+    let said = ui.text("", true)
+    let _ = area.with(list).with(row).with(view).with(said)
+    a.composer = Composer { window, accept, paste, old, add_old, list, options, view, said, recent }
+    a.show_items()
+    ui.Gtk.window_present(window)
+}
+
+priv fn App.close_composer(mut a: App) needs { ui.Gtk } {
+    for i in a.composer.items { ui.Gtk.image_free(i.image) }
+    if a.composer.window != NONE { ui.Gtk.window_destroy(a.composer.window) }
+    a.composer = Composer {}
+}
+
+priv fn Composer.layout(c: Composer) -> Layout needs { ui.Gtk } {
+    let gaps: [u64; 4] = [0, 8, 16, 32]
+    Layout {
+        across: ui.Gtk.picked(c.options[0]) == 1
+        gap: gaps[std.num.min(ui.Gtk.picked(c.options[1]), 3).to_u64()]
+        align: std.num.min(ui.Gtk.picked(c.options[2]), 2).to_u64()
+        even: ui.Gtk.picked(c.options[3]) == 1
+    }
+}
+
+priv fn Composer.say(c: Composer, text: str) needs { ui.Gtk } {
+    ui.Gtk.label_text(c.said, ui.z(text))
+    c.said.mark("error", !text.is_empty())
+}
+
+priv fn Composer.sizes(c: Composer) -> Vec<(u64, u64)> { [(i.pixels.w, i.pixels.h) for i in c.items] }
+
+/// Shows the list of images and how the result will look.
+priv fn App.show_items(mut a: App) needs { ui.Gtk } {
+    ui.Gtk.list_box_clear(a.composer.list)
+    for i in 0..a.composer.items.len() {
+        let (w, h) = (a.composer.items[i].pixels.w.to_f64(), a.composer.items[i].pixels.h.to_f64())
+        let image = a.composer.items[i].image
+        let thumb = ui.Gtk.picture().sized(56, 40)
+        let by = std.f64.min(56.0 / w, 40.0 / h)
+        ui.draw(thumb, 56, 40) { p => place(p, image, w, h, Area { x: 28.0 - w * by / 2.0, y: 20.0 - h * by / 2.0, w: w * by, h: h * by }) }
+        let name = ui.text("${a.composer.items[i].name} — ${a.composer.items[i].pixels.w}×${a.composer.items[i].pixels.h}", false).wide()
+        ui.Gtk.label_ellipsize(name, 2)
+        let row = ui.row(8).with(thumb).with(name)
+            .with(a.desk.click(ui.button("↑"), .Compose(.Up(i))))
+            .with(a.desk.click(ui.button("↓"), .Compose(.Down(i))))
+            .with(a.desk.click(ui.button("Remove"), .Compose(.Remove(i))))
+        ui.Gtk.list_box_add(a.composer.list, row)
+    }
+    let n = a.composer.items.len()
+    a.composer.paste.enable(n < MAX_ITEMS)
+    a.composer.add_old.enable(n < MAX_ITEMS && !a.composer.recent.is_empty())
+    a.composer.accept.enable(n > 0)
+    a.show_plan()
+}
+
+priv fn place(p: ui.Pen, image: ui.Image, w: f64, h: f64, to: Area) needs { ui.Gtk } {
+    p.apart() {
+        ui.Gtk.translate(p, to.x, to.y)
+        ui.Gtk.scale(p, to.w / w, to.h / h)
+        p.image(image)
+    }
+}
+
+priv fn App.show_plan(a: App) needs { ui.Gtk } {
+    let image = a.page.whole()
+    let plan = a.composer.layout().plan(image.w.to_u64(), image.h.to_u64(), a.composer.sizes()) ?? Plan { w: 0, h: 0, spots: [] }
+    // The dialog has no size before it is shown.
+    let w = std.num.max(ui.Gtk.width(a.composer.view), 688)
+    ui.draw(a.composer.view, w, 190) { p =>
+        p.rgba(0.12, 0.12, 0.12, 1.0)
+        ui.Gtk.paint(p)
+        if plan.w > 0 {
+            let by = std.f64.max(std.f64.min((w - 24).to_f64() / plan.w.to_f64(), 166.0 / plan.h.to_f64()), 0.01)
+            ui.Gtk.translate(p, (w.to_f64() - plan.w.to_f64() * by) / 2.0, (190.0 - plan.h.to_f64() * by) / 2.0)
+            ui.Gtk.scale(p, by, by)
+            p.rgba(0.95, 0.95, 0.95, 1.0)
+            p.rect(0.0, 0.0, plan.w.to_f64(), plan.h.to_f64())
+            p.fill()
+            a.page.draw_image(p)
+            for i in 0..a.composer.items.len() {
+                place(p, a.composer.items[i].image, a.composer.items[i].pixels.w.to_f64(), a.composer.items[i].pixels.h.to_f64(), plan.spots[i])
+            }
+        }
+    }
+}
+
+/// Adds an image to the list, or says why not.
+priv fn App.add_item(mut a: App, name: str, bytes: Option<Vec<u8>>, missing: str) needs { ui.Gtk } {
+    if a.composer.items.len() >= MAX_ITEMS { return }
+    let .Some(file) = bytes else {
+        a.composer.say(missing)
+        return
+    }
+    let .Some(pixels) = load_image(file) else {
+        a.composer.say(missing)
+        return
+    }
+    if !fits(pixels.w, pixels.h, MAX_PIXELS) {
+        a.composer.say("Image exceeds 16,384 px per side or 32 MP.")
+        return
+    }
+    let image = ui.image(pixels.w, pixels.h, pixels.channels, pixels.data)
+    a.composer.items.push(Item { name: name.clone(), pixels: pixels.clone(), image })
+    a.composer.say("")
+}
+
+fn App.compose(mut a: App, what: Compose, hit: ui.Hit) needs { shaula.Sys, ui.Gtk } {
+    if a.composer.window == NONE { return }
+    match what {
+        .Answer => {
+            if hit.n == ui.YES && !a.accept_images() { return }
+            a.close_composer()
+            return
+        }
+        .Files => {
+            let c = ui.Gtk.chooser(ui.z("Choose images"), a.composer.window, 0, ui.z("Add"), ui.z("Cancel"))
+            ui.Gtk.chooser_many(c, true)
+            a.desk.answer(c, .Compose(.Chosen))
+            ui.Gtk.chooser_show(c)
+            return
+        }
+        .Chosen => {
+            let c = ui.Obj { at: hit.from }
+            if hit.n == ui.YES { for path in ui.chosen_paths(c) { a.add_item(shaula.base(path), (try std.sys.Fs.read(path)).ok(), "A selected image is invalid.") } }
+            ui.Gtk.unref(c)
+        }
+        .Clipboard => a.add_item("Current clipboard", clipboard_image(), "Clipboard does not contain a readable image.")
+        .Recent => {
+            let i = ui.Gtk.picked(a.composer.old).to_u64()
+            if i < a.composer.recent.len() {
+                let path = a.composer.recent[i].clone()
+                a.add_item(shaula.base(path), (try std.sys.Fs.read(path)).ok(), "Recent capture is no longer available.")
+            }
+        }
+        .Up(i) => if i > 0 && i < a.composer.items.len() { a.composer.items.swap(i, i - 1) }
+        .Down(i) => if i + 1 < a.composer.items.len() { a.composer.items.swap(i, i + 1) }
+        .Remove(i) => if i < a.composer.items.len() {
+            ui.Gtk.image_free(a.composer.items[i].image)
+            let _ = try a.composer.items.remove(i)
+        }
+        .Look => {
+            a.show_plan()
+            return
+        }
+    }
+    a.show_items()
+}
+
+/// Puts the images on a bigger canvas, chosen, as one step.
+priv fn App.accept_images(mut a: App) -> bool needs { ui.Gtk } {
+    let image = a.page.whole()
+    let plan = try { a.composer.layout().plan(image.w.to_u64(), image.h.to_u64(), a.composer.sizes())? } catch {
+        Refusal { why } => {
+            a.composer.say(why)
+            return false
+        }
+    }
+    a.cancel()
+    a.page.enlarge(plan.w, plan.h, 0xf2, "compose images")
+    a.page.choose_none()
+    for i in 0..a.composer.items.len() {
+        let photo = a.page.album.add(a.composer.items[i].pixels.clone())
+        a.page.add(Mark { id: 0, color: WHITE, width: 0.0, shape: .Paste(Paste { photo, area: plan.spots[i] }) }, true)
+    }
+    a.tool = .Select
+    a.view.fit = true
+    true
+}
+
+fn App.ask_space(mut a: App) needs { ui.Gtk } {
+    a.close_room()
+    let (window, _, area) = a.sheet("Expand canvas", "Expand", .Expand)
+    let right = ui.Gtk.spin(0.0, MAX_SIDE.to_f64(), 8.0)
+    let bottom = ui.Gtk.spin(0.0, MAX_SIDE.to_f64(), 8.0)
+    let ground = ui.drop_down(["Light", "Neutral", "Dark", "Black"], 0)
+    let _ = area
+        .with(ui.text("Add bounded space to the right or bottom. Existing content stays at the same coordinates and the operation is one undo step.", true))
+        .with(named("Add right (px)", right))
+        .with(named("Add bottom (px)", bottom))
+        .with(named("New area background", ground))
+    a.room = Room { window, right, bottom, ground }
+    ui.Gtk.window_present(window)
+}
+
+priv fn App.close_room(mut a: App) needs { ui.Gtk } {
+    if a.room.window != NONE { ui.Gtk.window_destroy(a.room.window) }
+    a.room = Room {}
+}
+
+fn App.expand(mut a: App, hit: ui.Hit) needs { ui.Gtk } {
+    if a.room.window == NONE { return }
+    if hit.n == ui.YES {
+        let (w, h) = (a.page.pixels().w, a.page.pixels().h)
+        let to_w = w + ui.Gtk.spun(a.room.right).to_u64()
+        let to_h = h + ui.Gtk.spun(a.room.bottom).to_u64()
+        if to_w == w && to_h == h {
+            a.tell("Add space to the right, bottom, or both.", true)
+            return
+        }
+        if !fits(to_w, to_h, MAX_CANVAS) {
+            a.tell("Expanded canvas exceeds 16,384 px or 64 MP.", true)
+            return
+        }
+        let shades: [u8; 4] = [0xf2, 0xd0, 0x50, 0x15]
+        a.cancel()
+        a.page.enlarge(to_w, to_h, shades[std.num.min(ui.Gtk.picked(a.room.ground), 3).to_u64()], "expand canvas")
+        a.view.fit = true
+    }
+    a.close_room()
+}

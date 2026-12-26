@@ -1,0 +1,345 @@
+namespace shaula.overlay
+
+@derive(Copy, Eq)
+pub struct Spot { pub x: i32, pub y: i32 }
+
+@derive(Copy, Eq)
+pub struct Region { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
+
+@derive(Copy, Eq)
+pub struct Ratio { pub w: i32, pub h: i32 }
+
+/// The eight handles, as which edges each one moves.
+@derive(Copy, Eq)
+pub enum Grip { TopLeft, Top, TopRight, Right, BottomRight, Bottom, BottomLeft, Left }
+
+@derive(Copy, Eq)
+pub enum Drag { None, Create, Move, Resize(Grip), Blocked }
+
+@derive(Copy, Eq)
+pub enum Cursor { Default, Crosshair, Grab, Grabbing, Resize(Grip) }
+
+const GRIP_REACH: i32 = 10
+const EDGE_REACH: i32 = 24
+const CREATE_AFTER: i32 = 6
+
+/// Like a clamp, but an inverted range gives its low end: outputs can be
+/// smaller than what is placed on them.
+fn within(v: i32, low: i32, high: i32) -> i32 { if v > high && high >= low { high } else if v < low || high < low { low } else { v } }
+
+fn least(a: i32, b: i32) -> i32 { std.num.min(a, b) }
+
+fn most(a: i32, b: i32) -> i32 { std.num.max(a, b) }
+
+/// Trims a size to the ratio, keeping the side that fits.
+fn Ratio.fit(r: Ratio, w: i32, h: i32) -> (i32, i32) {
+    if w <= 0 || h <= 0 { return (w, h) }
+    if w * r.h >= h * r.w { (most(1, h * r.w / r.h), h) } else { (w, most(1, w * r.h / r.w)) }
+}
+
+/// The part of the region on the screen, at least one pixel wide and tall.
+fn Region.trim(r: Region, b: Spot) -> Option<Region> {
+    let left = within(r.x, 0, most(0, b.x - 1))
+    let top = within(r.y, 0, most(0, b.y - 1))
+    let right = most(within(r.x + r.w, 1, b.x), least(b.x, left + 1))
+    let bottom = most(within(r.y + r.h, 1, b.y), least(b.y, top + 1))
+    if right <= left || bottom <= top { .None } else { .Some(Region { x: left, y: top, w: right - left, h: bottom - top }) }
+}
+
+/// Pushes the region back onto the screen without changing its size.
+fn Region.push_in(r: Region, b: Spot) -> Option<Region> {
+    let w = least(r.w, b.x)
+    let h = least(r.h, b.y)
+    if w <= 0 || h <= 0 { return .None }
+    .Some(Region { x: within(r.x, 0, b.x - w), y: within(r.y, 0, b.y - h), w, h })
+}
+
+fn Region.shift(r: Region, dx: i32, dy: i32, b: Spot) -> Region {
+    Region { x: within(r.x + dx, 0, b.x - r.w), y: within(r.y + dy, 0, b.y - r.h), ..r }
+}
+
+fn between(x0: i32, y0: i32, x1: i32, y1: i32, b: Spot) -> Option<Region> {
+    let x = least(x0, x1)
+    let y = least(y0, y1)
+    Region { x, y, w: most(1, (x1 - x0).abs()), h: most(1, (y1 - y0).abs()) }.trim(b)
+}
+
+/// The region drawn from a fixed corner to the pointer.
+fn drawn(from: Spot, to: Spot, ratio: Option<Ratio>, b: Spot) -> Option<Region> {
+    let w = (to.x - from.x).abs() + 1
+    let h = (to.y - from.y).abs() + 1
+    let (w, h) = match ratio {
+        .Some(r) => r.fit(w, h)
+        .None => (w, h)
+    }
+    Region { x: if to.x >= from.x { from.x } else { from.x - w }, y: if to.y >= from.y { from.y } else { from.y - h }, w, h }.trim(b)
+}
+
+fn Region.center_on(r: Region, a: Ratio) -> Region {
+    let (w, h) = a.fit(r.w, r.h)
+    Region { x: r.x + r.w / 2 - w / 2, y: r.y + r.h / 2 - h / 2, w, h }
+}
+
+fn Region.pull(o: Region, g: Grip, p: Spot, ratio: Option<Ratio>, b: Spot) -> Option<Region> {
+    let right = o.x + o.w
+    let bottom = o.y + o.h
+    let .Some(a) = ratio else {
+        let x0 = if g is .TopLeft | .Left | .BottomLeft { p.x } else { o.x }
+        let y0 = if g is .TopLeft | .Top | .TopRight { p.y } else { o.y }
+        let x1 = if g is .TopRight | .Right | .BottomRight { p.x + 1 } else { right }
+        let y1 = if g is .BottomLeft | .Bottom | .BottomRight { p.y + 1 } else { bottom }
+        return between(x0, y0, x1, y1, b)
+    }
+    let mid_x = o.x + o.w / 2
+    let mid_y = o.y + o.h / 2
+    match g {
+        .TopLeft => drawn(Spot { x: right, y: bottom }, p, ratio, b)
+        .TopRight => drawn(Spot { x: o.x, y: bottom }, p, ratio, b)
+        .BottomRight => drawn(Spot { x: o.x, y: o.y }, p, ratio, b)
+        .BottomLeft => drawn(Spot { x: right, y: o.y }, p, ratio, b)
+        .Left | .Right => {
+            let w = if g is .Left { (right - p.x).abs() } else { (p.x + 1 - o.x).abs() }
+            let h = most(1, w * a.h / a.w)
+            let x = if g is .Left { right - w } else { o.x }
+            between(x, mid_y - h / 2, x + w, mid_y + (h + 1) / 2, b)
+        }
+        .Top | .Bottom => {
+            let h = if g is .Top { (bottom - p.y).abs() } else { (p.y + 1 - o.y).abs() }
+            let w = most(1, h * a.w / a.h)
+            let y = if g is .Top { bottom - h } else { o.y }
+            between(mid_x - w / 2, y, mid_x + (w + 1) / 2, y + h, b)
+        }
+    }
+}
+
+/// The handles in drawing order, clockwise from the top left. Corners win over
+/// edges where a small region makes them overlap.
+fn Region.grips(r: Region) -> [(Grip, Spot); 8] {
+    let mid_x = r.x + r.w / 2
+    let mid_y = r.y + r.h / 2
+    let right = r.x + r.w
+    let bottom = r.y + r.h
+    [
+        (Grip.TopLeft, Spot { x: r.x, y: r.y })
+        (Grip.TopRight, Spot { x: right, y: r.y })
+        (Grip.BottomRight, Spot { x: right, y: bottom })
+        (Grip.BottomLeft, Spot { x: r.x, y: bottom })
+        (Grip.Top, Spot { x: mid_x, y: r.y })
+        (Grip.Right, Spot { x: right, y: mid_y })
+        (Grip.Bottom, Spot { x: mid_x, y: bottom })
+        (Grip.Left, Spot { x: r.x, y: mid_y })
+    ]
+}
+
+fn Region.grip_at(r: Region, p: Spot) -> Option<Grip> {
+    for (g, s) in r.grips() {
+        if (p.x - s.x).abs() <= GRIP_REACH && (p.y - s.y).abs() <= GRIP_REACH { return .Some(g) }
+    }
+    .None
+}
+
+/// Inside, within reach of an edge: where dragging moves the region.
+fn Region.edge_near(r: Region, p: Spot) -> bool {
+    let left = p.x - r.x
+    let right = r.x + r.w - p.x
+    let top = p.y - r.y
+    let bottom = r.y + r.h - p.y
+    left >= 0 && right >= 0 && top >= 0 && bottom >= 0 && least(least(left, right), least(top, bottom)) <= EDGE_REACH
+}
+
+/// What the user is selecting, and the order in which pointer input may change
+/// it. Knows nothing of GTK.
+pub struct Selection {
+    pub bounds: Spot
+    pub at: Option<Region> = .None
+    pub ratio: Option<Ratio> = .None
+    pub drag: Drag = .None
+    pub hover: Option<Grip> = .None
+    pub cursor: Cursor = .Crosshair
+    from: Spot = Spot { x: 0, y: 0 }
+    origin: Option<Region> = .None
+}
+
+pub fn Selection.resize(mut s: Selection, b: Spot) {
+    s.bounds = b
+    s.at = match s.at {
+        .Some(r) => r.push_in(b)
+        .None => .None
+    }
+}
+
+/// Replaces the region, or keeps the old one when the new does not fit at all.
+pub fn Selection.set(mut s: Selection, r: Region, keep_size: bool) {
+    let b = s.bounds
+    let .Some(fits) = (if keep_size { r.push_in(b) } else { r.trim(b) }) else { return }
+    s.at = .Some(fits)
+    s.shape(keep_size)
+}
+
+pub fn Selection.set_ratio(mut s: Selection, ratio: Option<Ratio>, keep_size: bool) {
+    s.ratio = ratio
+    s.shape(keep_size)
+}
+
+priv fn Selection.shape(mut s: Selection, keep_size: bool) {
+    let .Some(a) = s.ratio else { return }
+    let .Some(r) = s.at else { return }
+    let c = r.center_on(a)
+    if (if keep_size { c.push_in(s.bounds) } else { c.trim(s.bounds) }) is .Some(n) { s.at = .Some(n) }
+}
+
+/// `blocked` swallows the drag that a click on the toolbar would start.
+pub fn Selection.begin(mut s: Selection, p: Spot, blocked: bool) {
+    s.from = p
+    s.origin = s.at
+    s.hover = .None
+    s.cursor = s.cursor_at(p)
+    s.drag = if blocked { .Blocked } else { .Create }
+    if blocked { return }
+    if s.at is .Some(r) {
+        if r.grip_at(p) is .Some(g) {
+            s.hover = .Some(g)
+            s.drag = .Resize(g)
+        } else if r.edge_near(p) {
+            s.drag = .Move
+            s.cursor = .Grabbing
+        }
+    }
+}
+
+pub fn Selection.pull(mut s: Selection, dx: i32, dy: i32) {
+    let to = Spot { x: s.from.x + dx, y: s.from.y + dy }
+    let b = s.bounds
+    let next: Option<Region> = match s.drag {
+        .Create => {
+            // A click that shakes must not replace a region already drawn.
+            if s.at is .Some(_) && dx.abs() < CREATE_AFTER && dy.abs() < CREATE_AFTER { .None } else { drawn(s.from, to, s.ratio, b) }
+        }
+        .Move => match s.origin {
+            .Some(o) => .Some(o.shift(dx, dy, b))
+            .None => .None
+        }
+        .Resize(g) => match s.origin {
+            .Some(o) => o.pull(g, to, s.ratio, b)
+            .None => .None
+        }
+        .None | .Blocked => .None
+    }
+    if next is .Some(_) { s.at = next }
+}
+
+/// Whether the drag left a region that quick mode should capture right away.
+pub fn Selection.drop(mut s: Selection, dx: i32, dy: i32) -> bool {
+    s.pull(dx, dy)
+    let drew = s.drag is .Create | .Move | .Resize(_)
+    s.drag = .None
+    s.over(Spot { x: s.from.x + dx, y: s.from.y + dy })
+    drew && s.at is .Some(_)
+}
+
+priv fn Selection.over(mut s: Selection, p: Spot) {
+    s.hover = match s.at {
+        .Some(r) => r.grip_at(p)
+        .None => .None
+    }
+    s.cursor = s.cursor_at(p)
+}
+
+/// Follows the pointer between drags; true when a handle lit up or went out.
+pub fn Selection.track(mut s: Selection, p: Spot) -> bool {
+    if s.drag is .None {
+        let was = s.hover
+        s.over(p)
+        return s.hover != was
+    }
+    false
+}
+
+pub fn Selection.leave(mut s: Selection) {
+    s.hover = .None
+    s.cursor = .Default
+}
+
+pub fn Selection.nudge(mut s: Selection, dx: i32, dy: i32) {
+    if s.at is .Some(r) { s.at = .Some(r.shift(dx, dy, s.bounds)) }
+}
+
+priv fn Selection.cursor_at(s: Selection, p: Spot) -> Cursor {
+    if s.at is .Some(r) {
+        if r.grip_at(p) is .Some(g) { return .Resize(g) }
+        if r.edge_near(p) { return .Grab }
+    }
+    .Crosshair
+}
+
+/// The CSS name; the default cursor has none.
+pub fn Cursor.name(c: Cursor) -> Option<str> {
+    match c {
+        .Default => .None
+        .Crosshair => .Some("crosshair")
+        .Grab => .Some("grab")
+        .Grabbing => .Some("grabbing")
+        .Resize(.Left | .Right) => .Some("ew-resize")
+        .Resize(.Top | .Bottom) => .Some("ns-resize")
+        .Resize(.TopLeft | .BottomRight) => .Some("nwse-resize")
+        .Resize(.TopRight | .BottomLeft) => .Some("nesw-resize")
+    }
+}
+
+/// The toolbar, and the clear space it needs from the handles and the badge.
+const BAR: Spot = Spot { x: 280, y: 40 }
+const PAD: i32 = 12
+const HANDLES: i32 = 18
+const BADGE: i32 = 30
+
+/// Below the region, else above it, else on the screen edge with more room.
+pub fn toolbar_spot(r: Region, b: Spot) -> Spot {
+    let max_x = b.x - PAD - BAR.x
+    let max_y = b.y - PAD - BAR.y
+    let below = r.y + r.h + HANDLES
+    let above = r.y - BAR.y - HANDLES - BADGE
+    let x = within(r.x + (r.w - BAR.x) / 2, PAD, max_x)
+    if below <= max_y { return Spot { x, y: within(below, PAD, max_y) } }
+    if above >= PAD { return Spot { x, y: within(above, PAD, max_y) } }
+    Spot { x: within((b.x - BAR.x) / 2, PAD, max_x), y: if b.y - (r.y + r.h) >= r.y { within(max_y, PAD, max_y) } else { PAD } }
+}
+
+/// The region area mode starts with: the middle three fifths of the screen.
+pub fn middle(b: Spot) -> Region {
+    let w = most(1, b.x - most(16, b.x / 5) * 2)
+    let h = most(1, b.y - most(16, b.y / 5) * 2)
+    if w < 320 && b.x > 340 { w = 320 }
+    if h < 180 && b.y > 200 { h = 180 }
+    w = least(w, b.x - 2 * least(16, b.x / 10))
+    h = least(h, b.y - 2 * least(16, b.y / 10))
+    Region { x: (b.x - w) / 2, y: (b.y - h) / 2, w, h }
+}
+
+test "a drag creates, moves and resizes" {
+    let s = Selection { bounds: Spot { x: 1000, y: 800 } }
+    s.begin(Spot { x: 100, y: 100 }, false)
+    assert s.drop(199, 99)
+    assert s.at == .Some(Region { x: 100, y: 100, w: 200, h: 100 })
+    s.begin(Spot { x: 115, y: 125 }, false)
+    assert s.cursor == .Grabbing
+    let _ = s.drop(-500, 10)
+    assert s.at == .Some(Region { x: 0, y: 110, w: 200, h: 100 })
+    s.begin(Spot { x: 200, y: 210 }, false)
+    assert s.drag == .Resize(.BottomRight)
+    let _ = s.drop(49, -51)
+    assert s.at == .Some(Region { x: 0, y: 110, w: 250, h: 50 })
+    s.begin(Spot { x: 600, y: 600 }, false)
+    let _ = s.drop(3, 3)
+    assert s.at == .Some(Region { x: 0, y: 110, w: 250, h: 50 })
+}
+
+test "a ratio holds through every handle" {
+    let s = Selection { bounds: Spot { x: 1000, y: 800 } }
+    s.set_ratio(.Some(Ratio { w: 16, h: 9 }), true)
+    s.set(Region { x: 100, y: 100, w: 320, h: 180 }, true)
+    assert s.at == .Some(Region { x: 100, y: 100, w: 320, h: 180 })
+    s.begin(Spot { x: 420, y: 190 }, false)
+    assert s.drag == .Resize(.Right)
+    let _ = s.drop(159, 0)
+    assert s.at == .Some(Region { x: 100, y: 55, w: 480, h: 270 })
+}

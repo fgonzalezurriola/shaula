@@ -1,0 +1,534 @@
+namespace ui
+
+/// Any GObject. C owns it: a handle neither keeps nor frees it, so everything
+/// built here lives until the window or the process goes away.
+@repr(transparent) @derive(Copy, Eq)
+pub struct Obj { pub at: u64 }
+
+@repr(C) @derive(Copy)
+pub struct Box4 { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// A colour as GDK keeps it.
+@repr(C) @derive(Copy)
+pub struct Tint { pub r: f32, pub g: f32, pub b: f32, pub a: f32 }
+
+@repr(C) @derive(Copy)
+pub struct Cells { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
+
+pub extern service Gtk {
+    fn init() -> bool = "gtk_init_check"
+    fn setenv(@ptr name: [u8], @ptr value: [u8], replace: bool) -> bool = "g_setenv"
+    fn iterate(ctx: u64, block: bool) -> bool = "g_main_context_iteration"
+    fn alloc0(n: u64) -> u64 = "g_malloc0"
+    fn now_us() -> i64 = "g_get_monotonic_time"
+    fn wake(ms: u32, cb: fn(mut Ring) -> i32, data: u64) -> u32 = "g_timeout_add"
+    fn unref(o: Obj) = "g_object_unref"
+
+    fn on_plain(o: Obj, name: std.ffi.CStr, cb: fn(Obj, mut Ring) -> (), data: u64, gone: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_point(o: Obj, name: std.ffi.CStr, cb: fn(Obj, f64, f64, mut Ring) -> (), data: u64, gone: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_press(o: Obj, name: std.ffi.CStr, cb: fn(Obj, i32, f64, f64, mut Ring) -> (), data: u64, gone: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_key(o: Obj, name: std.ffi.CStr, cb: fn(Obj, u32, u32, u32, mut Ring) -> i32, data: u64, gone: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_ask(o: Obj, name: std.ffi.CStr, cb: fn(Obj, mut Ring) -> i32, data: u64, gone: u64, flags: u32) -> u64 = "g_signal_connect_data"
+
+    fn on_answer(o: Obj, name: std.ffi.CStr, cb: fn(Obj, i32, mut Ring) -> (), data: u64, gone: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_change(o: Obj, name: std.ffi.CStr, cb: fn(Obj, u64, mut Ring) -> (), data: u64, gone: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    fn on_scroll(o: Obj, name: std.ffi.CStr, cb: fn(Obj, f64, f64, mut Ring) -> i32, data: u64, gone: u64, flags: u32) -> u64 = "g_signal_connect_data"
+    /// Writes one property's value to C memory at `to`.
+    fn get(o: Obj, @ptr name: [u8], ...to: u64, end: u64) = "g_object_get"
+    fn set_flag(o: Obj, @ptr name: [u8], ...on: i32, end: u64) = "g_object_set"
+    fn settings() -> Obj = "gtk_settings_get_default"
+
+    fn app(@ptr id: [u8], flags: u32) -> Obj = "gtk_application_new"
+    fn app_register(a: Obj, cancel: u64, error: u64) -> bool = "g_application_register"
+    fn app_is_remote(a: Obj) -> bool = "g_application_get_is_remote"
+    fn app_activate(a: Obj) = "g_application_activate"
+    fn app_bus(a: Obj) -> Obj = "g_application_get_dbus_connection"
+    fn bus_flush(b: Obj, cancel: u64, error: u64) -> bool = "g_dbus_connection_flush_sync"
+    fn app_window(a: Obj) -> Obj = "gtk_application_window_new"
+
+    fn window() -> Obj = "gtk_window_new"
+    fn window_title(w: Obj, @ptr t: [u8]) = "gtk_window_set_title"
+    fn window_icon(w: Obj, @ptr t: [u8]) = "gtk_window_set_icon_name"
+    fn window_size(w: Obj, width: i32, height: i32) = "gtk_window_set_default_size"
+    fn window_decorated(w: Obj, on: bool) = "gtk_window_set_decorated"
+    fn window_resizable(w: Obj, on: bool) = "gtk_window_set_resizable"
+    fn window_child(w: Obj, c: Obj) = "gtk_window_set_child"
+    fn window_titlebar(w: Obj, bar: Obj) = "gtk_window_set_titlebar"
+    fn window_destroy(w: Obj) = "gtk_window_destroy"
+    fn window_hides(w: Obj, on: bool) = "gtk_window_set_hide_on_close"
+    fn window_modal(w: Obj, on: bool) = "gtk_window_set_modal"
+    fn window_over(w: Obj, parent: Obj) = "gtk_window_set_transient_for"
+    fn window_focus(w: Obj) -> Obj = "gtk_window_get_focus"
+    fn is_a(o: Obj, kind: u64) -> bool = "g_type_check_instance_is_a"
+    fn editable() -> u64 = "gtk_editable_get_type"
+    fn window_present(w: Obj) = "gtk_window_present"
+
+    fn class(w: Obj, @ptr c: [u8]) = "gtk_widget_add_css_class"
+    fn unclass(w: Obj, @ptr c: [u8]) = "gtk_widget_remove_css_class"
+    fn visible(w: Obj, on: bool) = "gtk_widget_set_visible"
+    fn is_visible(w: Obj) -> bool = "gtk_widget_get_visible"
+    fn sensitive(w: Obj, on: bool) = "gtk_widget_set_sensitive"
+    fn focusable(w: Obj, on: bool) = "gtk_widget_set_focusable"
+    fn focus(w: Obj) -> bool = "gtk_widget_grab_focus"
+    fn hexpand(w: Obj, on: bool) = "gtk_widget_set_hexpand"
+    fn vexpand(w: Obj, on: bool) = "gtk_widget_set_vexpand"
+    fn halign(w: Obj, a: u32) = "gtk_widget_set_halign"
+    fn valign(w: Obj, a: u32) = "gtk_widget_set_valign"
+    fn margin_start(w: Obj, n: i32) = "gtk_widget_set_margin_start"
+    fn margin_end(w: Obj, n: i32) = "gtk_widget_set_margin_end"
+    fn margin_top(w: Obj, n: i32) = "gtk_widget_set_margin_top"
+    fn margin_bottom(w: Obj, n: i32) = "gtk_widget_set_margin_bottom"
+    fn request(w: Obj, width: i32, height: i32) = "gtk_widget_set_size_request"
+    fn width(w: Obj) -> i32 = "gtk_widget_get_width"
+    fn height(w: Obj) -> i32 = "gtk_widget_get_height"
+    fn parent(w: Obj, p: Obj) = "gtk_widget_set_parent"
+    fn cursor(w: Obj, @ptr name: Option<[u8]>) = "gtk_widget_set_cursor_from_name"
+    fn tooltip(w: Obj, @ptr t: [u8]) = "gtk_widget_set_tooltip_text"
+    /// Property 4 is the name a screen reader says.
+    fn accessible(w: Obj, ...property: i32, @ptr t: [u8], end: i32) = "gtk_accessible_update_property"
+    fn opacity(w: Obj, a: f64) = "gtk_widget_set_opacity"
+    fn targeted(w: Obj, on: bool) = "gtk_widget_set_can_target"
+    fn color(w: Obj, mut c: Tint) = "gtk_widget_get_color"
+    fn surface_scale(s: Obj) -> f64 = "gdk_surface_get_scale"
+    fn pixel_ratio(w: Obj) -> i32 = "gtk_widget_get_scale_factor"
+    fn control(w: Obj, c: Obj) = "gtk_widget_add_controller"
+
+    fn row(vertical: u32, gap: i32) -> Obj = "gtk_box_new"
+    fn append(b: Obj, c: Obj) = "gtk_box_append"
+    fn overlay() -> Obj = "gtk_overlay_new"
+    fn overlay_child(o: Obj, c: Obj) = "gtk_overlay_set_child"
+    fn overlay_remove(o: Obj, c: Obj) = "gtk_overlay_remove_overlay"
+    fn overlay_add(o: Obj, c: Obj) = "gtk_overlay_add_overlay"
+    fn picture() -> Obj = "gtk_picture_new"
+    fn picture_show(p: Obj, paint: Obj) = "gtk_picture_set_paintable"
+    fn picture_shrinks(p: Obj, on: bool) = "gtk_picture_set_can_shrink"
+    fn picture_fit(p: Obj, fit: u32) = "gtk_picture_set_content_fit"
+    fn button() -> Obj = "gtk_button_new"
+    fn button_text(@ptr t: [u8]) -> Obj = "gtk_button_new_with_label"
+    fn button_label(b: Obj, @ptr t: [u8]) = "gtk_button_set_label"
+    fn button_child(b: Obj, c: Obj) = "gtk_button_set_child"
+    fn toggle_button() -> Obj = "gtk_toggle_button_new"
+    fn toggle_button_text(@ptr t: [u8]) -> Obj = "gtk_toggle_button_new_with_label"
+    fn press(b: Obj, on: bool) = "gtk_toggle_button_set_active"
+    fn menu_button() -> Obj = "gtk_menu_button_new"
+    fn menu_button_child(b: Obj, c: Obj) = "gtk_menu_button_set_child"
+    fn menu_button_opens(b: Obj, popover: Obj) = "gtk_menu_button_set_popover"
+    fn color_button() -> Obj = "gtk_color_button_new"
+    fn color_of(b: Obj, mut c: Tint) = "gtk_color_chooser_get_rgba"
+    fn color_set(b: Obj, @ptr c: [Tint]) = "gtk_color_chooser_set_rgba"
+    fn scale_new(vertical: u32, low: f64, high: f64, step: f64) -> Obj = "gtk_scale_new_with_range"
+    fn scale_shows(s: Obj, on: bool) = "gtk_scale_set_draw_value"
+    fn scale_digits(s: Obj, n: i32) = "gtk_scale_set_digits"
+    fn scale_side(s: Obj, side: u32) = "gtk_scale_set_value_pos"
+    fn range(s: Obj) -> f64 = "gtk_range_get_value"
+    fn range_set(s: Obj, x: f64) = "gtk_range_set_value"
+    fn spin(low: f64, high: f64, step: f64) -> Obj = "gtk_spin_button_new_with_range"
+    fn spun(s: Obj) -> i32 = "gtk_spin_button_get_value_as_int"
+    fn text_view() -> Obj = "gtk_text_view_new"
+    fn text_view_tabs(t: Obj, on: bool) = "gtk_text_view_set_accepts_tab"
+    fn text_view_buffer(t: Obj) -> Obj = "gtk_text_view_get_buffer"
+    fn buffer_set(b: Obj, @ptr t: [u8], n: i32) = "gtk_text_buffer_set_text"
+    fn list_box() -> Obj = "gtk_list_box_new"
+    fn list_box_add(l: Obj, c: Obj) = "gtk_list_box_append"
+    fn list_box_clear(l: Obj) = "gtk_list_box_remove_all"
+    fn label_chars(l: Obj, n: i32) = "gtk_label_set_width_chars"
+    fn label_most(l: Obj, n: i32) = "gtk_label_set_max_width_chars"
+    fn label(@ptr t: [u8]) -> Obj = "gtk_label_new"
+    fn label_text(l: Obj, @ptr t: [u8]) = "gtk_label_set_text"
+    fn label_xalign(l: Obj, x: f32) = "gtk_label_set_xalign"
+    fn label_wrap(l: Obj, on: bool) = "gtk_label_set_wrap"
+    fn label_ellipsize(l: Obj, mode: u32) = "gtk_label_set_ellipsize"
+    fn icon(@ptr name: [u8]) -> Obj = "gtk_image_new_from_icon_name"
+    fn icon_named(i: Obj, @ptr name: [u8]) = "gtk_image_set_from_icon_name"
+    fn icon_size(i: Obj, px: i32) = "gtk_image_set_pixel_size"
+    fn separator(vertical: u32) -> Obj = "gtk_separator_new"
+    fn header_buttons(h: Obj, on: bool) = "gtk_header_bar_set_show_title_buttons"
+    fn header_title(h: Obj, w: Obj) = "gtk_header_bar_set_title_widget"
+    fn header_start(h: Obj, w: Obj) = "gtk_header_bar_pack_start"
+    fn header_end(h: Obj, w: Obj) = "gtk_header_bar_pack_end"
+    fn header() -> Obj = "gtk_header_bar_new"
+    fn scroller() -> Obj = "gtk_scrolled_window_new"
+    fn scroller_child(s: Obj, c: Obj) = "gtk_scrolled_window_set_child"
+    fn grid() -> Obj = "gtk_grid_new"
+    fn grid_gaps(g: Obj, across: i32) = "gtk_grid_set_column_spacing"
+    fn grid_rows(g: Obj, down: i32) = "gtk_grid_set_row_spacing"
+    fn grid_put(g: Obj, c: Obj, x: i32, y: i32, w: i32, h: i32) = "gtk_grid_attach"
+    fn flow() -> Obj = "gtk_flow_box_new"
+    fn flow_select(f: Obj, mode: u32) = "gtk_flow_box_set_selection_mode"
+    fn flow_across(f: Obj, gap: u32) = "gtk_flow_box_set_column_spacing"
+    fn flow_down(f: Obj, gap: u32) = "gtk_flow_box_set_row_spacing"
+    fn flow_max(f: Obj, n: u32) = "gtk_flow_box_set_max_children_per_line"
+    fn flow_add(f: Obj, c: Obj) = "gtk_flow_box_append"
+    fn flow_child(c: Obj) -> Obj = "gtk_widget_get_parent"
+    fn entry() -> Obj = "gtk_entry_new"
+    fn entry_hint(e: Obj, @ptr t: [u8]) = "gtk_entry_set_placeholder_text"
+    fn text(e: Obj) -> Option<std.ffi.CStr> = "gtk_editable_get_text"
+    fn set_text(e: Obj, @ptr t: [u8]) = "gtk_editable_set_text"
+    fn toggle() -> Obj = "gtk_switch_new"
+    fn toggle_on(s: Obj) -> bool = "gtk_switch_get_active"
+    fn toggle_set(s: Obj, on: bool) = "gtk_switch_set_active"
+    fn strings(none: u64) -> Obj = "gtk_string_list_new"
+    fn strings_add(l: Obj, @ptr t: [u8]) = "gtk_string_list_append"
+    fn drop_down(model: Obj, expression: u64) -> Obj = "gtk_drop_down_new"
+    fn picked(d: Obj) -> u32 = "gtk_drop_down_get_selected"
+    fn pick(d: Obj, i: u32) = "gtk_drop_down_set_selected"
+
+    /// Deprecated in GTK 4.10, whose replacements answer in a callback that
+    /// must keep a reference; these report through an ordinary signal.
+    fn dialog(parent: Obj, flags: u32, kind: u32, buttons: u32, @ptr text: [u8], ...end: u64) -> Obj = "gtk_message_dialog_new"
+    fn dialog_more(d: Obj, @ptr text: [u8], ...end: u64) = "gtk_message_dialog_format_secondary_text"
+    fn dialog_button(d: Obj, @ptr text: [u8], answer: i32) -> Obj = "gtk_dialog_add_button"
+    fn sheet(@ptr title: [u8], parent: Obj, flags: u32, ...end: u64) -> Obj = "gtk_dialog_new_with_buttons"
+    fn sheet_area(d: Obj) -> Obj = "gtk_dialog_get_content_area"
+    fn chooser_many(d: Obj, on: bool) = "gtk_file_chooser_set_select_multiple"
+    fn chooser_files(d: Obj) -> Obj = "gtk_file_chooser_get_files"
+    fn chooser_folder(d: Obj, f: Obj, error: u64) -> bool = "gtk_file_chooser_set_current_folder"
+    fn chooser_name(d: Obj, @ptr t: [u8]) = "gtk_file_chooser_set_current_name"
+    fn file(@ptr path: [u8]) -> Obj = "g_file_new_for_path"
+    fn gap(b: Obj, px: i32) = "gtk_box_set_spacing"
+    fn chooser(@ptr title: [u8], parent: Obj, action: u32, @ptr yes: [u8], @ptr no: [u8]) -> Obj = "gtk_file_chooser_native_new"
+    fn chooser_show(d: Obj) = "gtk_native_dialog_show"
+    fn chooser_file(d: Obj) -> Obj = "gtk_file_chooser_get_file"
+    fn file_path(f: Obj) -> Option<std.ffi.CStr> = "g_file_get_path"
+    fn free(at: u64) = "g_free"
+    fn length(text: u64) -> u64 = "strlen"
+    fn memory_rule(rule: i32, value: i32) -> i32 = "mallopt"
+    fn memory_trim(keep: u64) -> i32 = "malloc_trim"
+    fn popover() -> Obj = "gtk_popover_new"
+    fn popover_child(p: Obj, c: Obj) = "gtk_popover_set_child"
+    fn popup(p: Obj) = "gtk_popover_popup"
+    fn popdown(p: Obj) = "gtk_popover_popdown"
+
+    fn scroll(flags: u32) -> Obj = "gtk_event_controller_scroll_new"
+    fn gesture_button(g: Obj, n: u32) = "gtk_gesture_single_set_button"
+    fn seat(d: Obj) -> Obj = "gdk_display_get_default_seat"
+    fn mouse(seat: Obj) -> Obj = "gdk_seat_get_pointer"
+    fn mods(device: Obj) -> u32 = "gdk_device_get_modifier_state"
+    fn drag() -> Obj = "gtk_gesture_drag_new"
+    fn click() -> Obj = "gtk_gesture_click_new"
+    fn motion() -> Obj = "gtk_event_controller_motion_new"
+    fn keys() -> Obj = "gtk_event_controller_key_new"
+    fn phase(c: Obj, phase: u32) = "gtk_event_controller_set_propagation_phase"
+
+    fn css() -> Obj = "gtk_css_provider_new"
+    fn css_load(p: Obj, @ptr text: [u8]) = "gtk_css_provider_load_from_string"
+    fn css_use(d: Obj, p: Obj, priority: u32) = "gtk_style_context_add_provider_for_display"
+
+    fn display() -> Obj = "gdk_display_get_default"
+    fn monitors(d: Obj) -> Obj = "gdk_display_get_monitors"
+    fn list_len(l: Obj) -> u32 = "g_list_model_get_n_items"
+    /// Adds a reference, which screens can keep: they outlive the program.
+    fn list_item(l: Obj, i: u32) -> Obj = "g_list_model_get_item"
+    fn monitor_name(m: Obj) -> Option<std.ffi.CStr> = "gdk_monitor_get_connector"
+    fn monitor_box(m: Obj, mut c: Cells) = "gdk_monitor_get_geometry"
+    fn surface(w: Obj) -> Obj = "gtk_native_get_surface"
+    fn monitor_at(d: Obj, surface: Obj) -> Obj = "gdk_display_get_monitor_at_surface"
+
+    fn snapshot() -> Obj = "gtk_snapshot_new"
+    fn snapshot_cairo(s: Obj, b: Box4) -> Pen = "gtk_snapshot_append_cairo"
+    fn snapshot_done(s: Obj, size: Box4) -> Obj = "gtk_snapshot_free_to_paintable"
+
+    fn image(format: i32, w: i32, h: i32) -> Image = "cairo_image_surface_create"
+    fn image_data(i: Image) -> u64 = "cairo_image_surface_get_data"
+    fn image_stride(i: Image) -> i32 = "cairo_image_surface_get_stride"
+    fn image_flush(i: Image) = "cairo_surface_flush"
+    fn image_dirty(i: Image) = "cairo_surface_mark_dirty"
+    fn image_scale(i: Image, x: f64, y: f64) = "cairo_surface_set_device_scale"
+    fn image_free(i: Image) = "cairo_surface_destroy"
+    fn copy_out(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    fn bytes(@ptr data: [u8], n: u64) -> u64 = "g_bytes_new"
+    fn bytes_free(b: u64) = "g_bytes_unref"
+    fn memory(bytes: u64) -> Obj = "g_memory_input_stream_new_from_bytes"
+    fn pixbuf(stream: Obj, w: i32, h: i32, keep: bool, cancel: u64, error: u64) -> Obj = "gdk_pixbuf_new_from_stream_at_scale"
+    fn icon_pixels(i: Obj, pixbuf: Obj) = "gtk_image_set_from_pixbuf"
+    fn icon_blank() -> Obj = "gtk_image_new"
+    fn texture(bytes: u64, error: u64) -> Obj = "gdk_texture_new_from_bytes"
+    fn texture_w(t: Obj) -> i32 = "gdk_texture_get_width"
+    fn texture_h(t: Obj) -> i32 = "gdk_texture_get_height"
+    fn download(t: Obj) -> u64 = "gdk_texture_downloader_new"
+    fn download_format(d: u64, format: i32) = "gdk_texture_downloader_set_format"
+    fn download_into(d: u64, @ptr mut to: [u8], stride: u64) = "gdk_texture_downloader_download_into"
+    fn download_free(d: u64) = "gdk_texture_downloader_free"
+    fn copy_in(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+
+    fn pen(i: Image) -> Pen = "cairo_create"
+    fn pen_free(p: Pen) = "cairo_destroy"
+    fn save(p: Pen) = "cairo_save"
+    fn restore(p: Pen) = "cairo_restore"
+    fn rgba(p: Pen, r: f64, g: f64, b: f64, a: f64) = "cairo_set_source_rgba"
+    fn source_image(p: Pen, i: Image, x: f64, y: f64) = "cairo_set_source_surface"
+    fn paint(p: Pen) = "cairo_paint"
+    fn fill(p: Pen) = "cairo_fill"
+    fn fill_keep(p: Pen) = "cairo_fill_preserve"
+    fn stroke(p: Pen) = "cairo_stroke"
+    fn clip(p: Pen) = "cairo_clip"
+    fn line_width(p: Pen, w: f64) = "cairo_set_line_width"
+    fn dash(p: Pen, @ptr d: [f64], n: i32, at: f64) = "cairo_set_dash"
+    fn rect(p: Pen, x: f64, y: f64, w: f64, h: f64) = "cairo_rectangle"
+    fn arc(p: Pen, x: f64, y: f64, r: f64, from: f64, to: f64) = "cairo_arc"
+    fn sub_path(p: Pen) = "cairo_new_sub_path"
+    fn close_path(p: Pen) = "cairo_close_path"
+    fn move_to(p: Pen, x: f64, y: f64) = "cairo_move_to"
+    fn line_to(p: Pen, x: f64, y: f64) = "cairo_line_to"
+    fn font(p: Pen, @ptr name: [u8], slant: u32, weight: u32) = "cairo_select_font_face"
+    fn font_size(p: Pen, px: f64) = "cairo_set_font_size"
+    fn extents(p: Pen, @ptr t: [u8], mut e: Extents) = "cairo_text_extents"
+    fn show_text(p: Pen, @ptr t: [u8]) = "cairo_show_text"
+    fn curve_to(p: Pen, ax: f64, ay: f64, bx: f64, by: f64, x: f64, y: f64) = "cairo_curve_to"
+    fn cap(p: Pen, kind: u32) = "cairo_set_line_cap"
+    fn join(p: Pen, kind: u32) = "cairo_set_line_join"
+    fn translate(p: Pen, x: f64, y: f64) = "cairo_translate"
+    fn scale(p: Pen, x: f64, y: f64) = "cairo_scale"
+    fn fill_rule(p: Pen, kind: u32) = "cairo_set_fill_rule"
+    fn operator(p: Pen, kind: u32) = "cairo_set_operator"
+    fn group(p: Pen) = "cairo_push_group"
+    fn ungroup(p: Pen) = "cairo_pop_group_to_source"
+    fn paint_alpha(p: Pen, a: f64) = "cairo_paint_with_alpha"
+
+    fn layout(p: Pen) -> Obj = "pango_cairo_create_layout"
+    fn layout_text(l: Obj, @ptr t: [u8], len: i32) = "pango_layout_set_text"
+    fn layout_font(l: Obj, font: u64) = "pango_layout_set_font_description"
+    fn layout_size(l: Obj, mut ink: Cells, mut logical: Cells) = "pango_layout_get_pixel_extents"
+    fn layout_caret(l: Obj, byte: i32, mut strong: Cells, weak: u64) = "pango_layout_get_cursor_pos"
+    fn layout_show(p: Pen, l: Obj) = "pango_cairo_show_layout"
+    fn typeface(@ptr name: [u8]) -> u64 = "pango_font_description_from_string"
+    fn typeface_weight(f: u64, w: u32) = "pango_font_description_set_weight"
+    fn typeface_size(f: u64, size: f64) = "pango_font_description_set_absolute_size"
+    fn typeface_free(f: u64) = "pango_font_description_free"
+}
+
+/// Text as C wants it. A NUL inside would cut it short, never overrun.
+pub fn z(s: str) -> Vec<u8> {
+    let v: Vec<u8> = Vec.with_capacity(s.len() + 1)
+    v.push_str(s)
+    v.push(0)
+    v
+}
+
+pub enum Align { Fill, Start, End, Center }
+
+priv fn Align.code(a: Align) -> u32 {
+    match a {
+        .Fill => 0
+        .Start => 1
+        .End => 2
+        .Center => 3
+    }
+}
+
+pub fn button(text: str) -> Obj needs { Gtk } { Gtk.button_text(z(text)) }
+
+pub fn label(text: str) -> Obj needs { Gtk } { Gtk.label(z(text)) }
+
+pub fn icon(name: str, px: i32) -> Obj needs { Gtk } {
+    let i = Gtk.icon(z(name))
+    Gtk.icon_size(i, px)
+    i
+}
+
+pub fn row(gap: i32) -> Obj needs { Gtk } { Gtk.row(0, gap) }
+
+pub fn column(gap: i32) -> Obj needs { Gtk } { Gtk.row(1, gap) }
+
+/// These return the widget so a tree reads as one expression.
+pub fn Obj.with(b: Obj, c: Obj) -> Obj needs { Gtk } {
+    Gtk.append(b, c)
+    b
+}
+
+/// What a widget that only shows an icon does, for eyes and screen readers.
+pub fn Obj.hint(w: Obj, text: str) -> Obj needs { Gtk } {
+    Gtk.tooltip(w, z(text))
+    Gtk.accessible(w, 4, z(text), -1)
+    w
+}
+
+pub fn Obj.sized(w: Obj, width: i32, height: i32) -> Obj needs { Gtk } {
+    Gtk.request(w, width, height)
+    w
+}
+
+/// The colour a widget's text has under the current theme.
+pub fn Obj.ink(w: Obj) -> Tint needs { Gtk } {
+    let c = Tint { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+    Gtk.color(w, mut c)
+    c
+}
+
+/// Reads a text property.
+pub fn Obj.string(o: Obj, name: str) -> str needs { Gtk, std.Unsafe } {
+    let at = o.property(name)
+    if at == 0 { return "" }
+    let bytes: Vec<u8> = Vec.filled(Gtk.length(at), 0)
+    let _ = Gtk.copy_out(mut bytes, at, Gtk.length(at))
+    Gtk.free(at)
+    std.text.from_utf8_lossy(bytes)
+}
+
+pub fn Obj.number(o: Obj, name: str) -> i32 needs { Gtk, std.Unsafe } { (o.property(name) & 0x7fff_ffff).to_i32() }
+
+/// GObject writes the value where it is told, which has to be C memory.
+priv fn Obj.property(o: Obj, name: str) -> u64 needs { Gtk, std.Unsafe } {
+    let room = Gtk.alloc0(8)
+    Gtk.get(o, z(name), room, 0)
+    let at: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(room)
+    let value = at.read()
+    Gtk.free(room)
+    value
+}
+
+/// Gives memory back to the system as soon as an image is dropped. Blood tells
+/// glibc to keep up to 64 MB for reuse, which suits short programs and not a
+/// window that stays open. It does so at the first big allocation, so this
+/// only counts after one.
+pub fn give_memory_back() needs { Gtk } {
+    let _ = Gtk.memory_rule(-3, 1 << 20)
+    let _ = Gtk.memory_trim(0)
+}
+
+/// The modifiers held right now, for events that do not carry them.
+pub fn held() -> u32 needs { Gtk } { Gtk.mods(Gtk.mouse(Gtk.seat(Gtk.display()))) & HELD }
+
+/// Shows an SVG in an image widget at `px`, sharp on scaled screens too.
+/// False when it is not a drawing gdk-pixbuf can read.
+pub fn Obj.svg(i: Obj, text: str, px: i32) -> bool needs { Gtk } {
+    let bytes = Gtk.bytes(std.bytes.of_str(text), text.len())
+    let stream = Gtk.memory(bytes)
+    Gtk.bytes_free(bytes)
+    let n = px * Gtk.pixel_ratio(i)
+    let p = Gtk.pixbuf(stream, n, n, true, 0, 0)
+    Gtk.unref(stream)
+    if p.at == 0 { return false }
+    Gtk.icon_pixels(i, p)
+    Gtk.unref(p)
+    true
+}
+
+pub fn Obj.class(w: Obj, name: str) -> Obj needs { Gtk } {
+    Gtk.class(w, z(name))
+    w
+}
+
+/// Adds the class or takes it away.
+pub fn Obj.mark(w: Obj, name: str, on: bool) needs { Gtk } { if on { Gtk.class(w, z(name)) } else { Gtk.unclass(w, z(name)) } }
+
+pub fn Obj.at(w: Obj, across: Align, down: Align) -> Obj needs { Gtk } {
+    Gtk.halign(w, across.code())
+    Gtk.valign(w, down.code())
+    w
+}
+
+pub fn Obj.margin(w: Obj, across: i32, down: i32) -> Obj needs { Gtk } {
+    Gtk.margin_start(w, across)
+    Gtk.margin_end(w, across)
+    Gtk.margin_top(w, down)
+    Gtk.margin_bottom(w, down)
+    w
+}
+
+pub fn Obj.wide(w: Obj) -> Obj needs { Gtk } {
+    Gtk.hexpand(w, true)
+    w
+}
+
+pub fn Obj.show(w: Obj, on: bool) needs { Gtk } { Gtk.visible(w, on) }
+
+pub fn Obj.is_shown(w: Obj) -> bool needs { Gtk } { Gtk.is_visible(w) }
+
+pub fn Obj.enable(w: Obj, on: bool) needs { Gtk } { Gtk.sensitive(w, on) }
+
+pub fn words(c: Option<std.ffi.CStr>) -> str {
+    match c {
+        .Some(t) => (t.to_str() ?? "").clone()
+        .None => ""
+    }
+}
+
+/// A label that starts at the left, and wraps when `wrap` says so.
+pub fn text(s: str, wrap: bool) -> Obj needs { Gtk } {
+    let l = label(s)
+    Gtk.label_xalign(l, 0.0)
+    if wrap { Gtk.label_wrap(l, true) }
+    l
+}
+
+pub fn toggle(on: bool) -> Obj needs { Gtk } {
+    let s = Gtk.toggle()
+    Gtk.toggle_set(s, on)
+    s
+}
+
+pub fn entry(value: str, hint: str) -> Obj needs { Gtk } {
+    let e = Gtk.entry()
+    Gtk.set_text(e, z(value))
+    if !hint.is_empty() { Gtk.entry_hint(e, z(hint)) }
+    e
+}
+
+pub fn drop_down(names: [str], at: u32) -> Obj needs { Gtk } {
+    let list = Gtk.strings(0)
+    for n in names { Gtk.strings_add(list, z(n)) }
+    let d = Gtk.drop_down(list, 0)
+    Gtk.pick(d, at)
+    d
+}
+
+/// What `chooser` got: a path, unless the file is not a local one.
+pub fn chosen_path(chooser: Obj) -> Option<str> needs { Gtk } {
+    let f = Gtk.chooser_file(chooser)
+    if f.at == 0 { return .None }
+    let raw = Gtk.file_path(f)
+    Gtk.unref(f)
+    let .Some(c) = raw else { return .None }
+    let path = words(raw)
+    Gtk.free(c.as_ptr())
+    .Some(path)
+}
+
+/// Every local file `chooser` got.
+pub fn chosen_paths(chooser: Obj) -> Vec<str> needs { Gtk } {
+    let list = Gtk.chooser_files(chooser)
+    let out: Vec<str> = []
+    for i in 0..Gtk.list_len(list) {
+        let f = Gtk.list_item(list, i)
+        let raw = Gtk.file_path(f)
+        Gtk.unref(f)
+        if raw is .Some(c) {
+            out.push(words(raw))
+            Gtk.free(c.as_ptr())
+        }
+    }
+    Gtk.unref(list)
+    out
+}
+
+/// The style sheet every program loads once, under the user's own gtk.css.
+pub fn style(css: str) needs { Gtk } {
+    let p = Gtk.css()
+    Gtk.css_load(p, z(css))
+    Gtk.css_use(Gtk.display(), p, 600)
+}
+
+/// The screens GTK knows, with the name the compositor gives each.
+pub fn screens() -> Vec<(Obj, str, Cells)> needs { Gtk } {
+    let list = Gtk.monitors(Gtk.display())
+    let out: Vec<(Obj, str, Cells)> = []
+    for i in 0..Gtk.list_len(list) {
+        let m = Gtk.list_item(list, i)
+        out.push((m, monitor_name(m), monitor_cells(m)))
+    }
+    out
+}
+
+pub fn monitor_name(m: Obj) -> str needs { Gtk } {
+    match Gtk.monitor_name(m) {
+        .Some(n) => n.to_str() ?? ""
+        .None => ""
+    }
+}
+
+pub fn monitor_cells(m: Obj) -> Cells needs { Gtk } {
+    let c = Cells { x: 0, y: 0, w: 0, h: 0 }
+    Gtk.monitor_box(m, mut c)
+    c
+}

@@ -1,0 +1,111 @@
+namespace shaula
+
+/// Where the Wayland session variables came from. `shaula doctor` reports it.
+@derive(Copy, Eq)
+pub enum Origin { Inherited, Systemd, RuntimeDir }
+
+pub fn Origin.token(o: Origin) -> str {
+    match o {
+        .Inherited => "inherited"
+        .Systemd => "systemd"
+        .RuntimeDir => "runtime_dir"
+    }
+}
+
+/// The variables to lay over the environment so a shell outside the desktop
+/// (an SSH login, an agent, a service) still finds the user's session.
+pub struct Session { pub origin: Origin, pub vars: Vec<(str, str)> }
+
+/// The session to work in. It never guesses: a socket counts only when this
+/// user owns it and something listens on it, and with several live
+/// compositors nothing is adopted.
+pub fn session() -> Session needs { Sys } {
+    if std.sys.Env.var("WAYLAND_DISPLAY") is .Some(_) || std.sys.Env.var("SHAULA_COMPOSITOR") is .Some(_) {
+        return inherited()
+    }
+    let me = uid()
+    let dir = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/run/user/$me"
+    if !is_dir(dir) { return inherited() }
+    let (origin, found) = match from_systemd(dir, me) {
+        .Some(vars) => (Origin.Systemd, vars.clone())
+        .None => match from_sockets(dir, me) {
+            .Some(vars) => (Origin.RuntimeDir, vars.clone())
+            .None => { return inherited() }
+        }
+    }
+    // libwayland resolves a relative display name against XDG_RUNTIME_DIR.
+    let vars: Vec<(str, str)> = [("XDG_RUNTIME_DIR", dir)]
+    vars.append_move(move found)
+    vars.retain { v => v.0 == "WAYLAND_DISPLAY" || std.sys.Env.var(v.0) is .None }
+    Session { origin, vars }
+}
+
+priv fn inherited() -> Session { Session { origin: .Inherited, vars: [] } }
+
+pub fn Session.patch(s: Session) -> std.sys.EnvPatch {
+    let p = std.sys.EnvPatch.new()
+    for v in s.vars {
+        // A name or value the system refuses is left out, not half applied.
+        p = std.sys.EnvPatch.set(p.clone(), v.0, v.1) ?? p.clone()
+    }
+    p
+}
+
+priv fn live(path: str, me: str) -> bool needs { std.sys.Fs, std.sys.Unix } {
+    let .Ok(fd) = (try std.sys.Unix.connect(path)) else { return false }
+    let peer = (try std.sys.Unix.peer(fd)).ok()
+    std.sys.close_quiet(move fd)
+    if peer is .Some(p) { "${p.uid()}" == me } else { false }
+}
+
+/// A value as systemd prints it, without its quotes. `.None` for the ones it
+/// had to escape: none of the variables read here need that.
+priv fn plain(v: str) -> Option<str> {
+    if v.starts_with("$") { return .None }
+    let s = if v.len() >= 2 && v.starts_with("'") && v.ends_with("'") { v[1..v.len() - 1].clone() } else { v.clone() }
+    if s.contains("'") { .None } else { .Some(s.clone()) }
+}
+
+priv fn from_systemd(dir: str, me: str) -> Option<Vec<(str, str)>> needs { Sys } {
+    let argv: Vec<str> = ["systemctl", "--user", "show-environment"]
+    let .Some(ran) = run_with(argv, [("XDG_RUNTIME_DIR", dir.clone())]) else { return .None }
+    if ran.code != 0 { return .None }
+    let all: Map<str, str> = Map.new()
+    for line in ran.out.lines() {
+        let .Ok(kv) = (try line.split_once("=")) else { continue }
+        if plain(kv.after) is .Some(v) { all.insert(kv.before.clone(), v.clone()) }
+    }
+    let display = all.get("WAYLAND_DISPLAY") ?? ""
+    if display.is_empty() || (display.contains("/") && !std.path.is_abs(display)) { return .None }
+    if !live(std.path.join(dir, display), me) { return .None }
+    let out: Vec<(str, str)> = [("WAYLAND_DISPLAY", display)]
+    let niri = all.get("NIRI_SOCKET") ?? ""
+    if std.path.is_abs(niri) && live(niri, me) { out.push(("NIRI_SOCKET", niri)) }
+    for name in ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP"] {
+        let v = all.get(name) ?? ""
+        if !v.is_empty() { out.push((name.clone(), v)) }
+    }
+    .Some(out)
+}
+
+priv fn from_sockets(dir: str, me: str) -> Option<Vec<(str, str)>> needs { Sys } {
+    let .Some(display) = only_live(dir, "wayland-", "", me) else { return .None }
+    let out: Vec<(str, str)> = [("WAYLAND_DISPLAY", display.clone())]
+    // niri names its IPC socket niri.<WAYLAND_DISPLAY>.<pid>.sock.
+    if only_live(dir, "niri.$display.", ".sock", me) is .Some(name) {
+        out.push(("NIRI_SOCKET", std.path.join(dir, name)))
+    }
+    .Some(out)
+}
+
+/// The one live socket with that name, or `.None` when there is none or several.
+priv fn only_live(dir: str, prefix: str, suffix: str, me: str) -> Option<str> needs { std.sys.Fs, std.sys.Unix } {
+    let found: Option<str> = .None
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !e.name.starts_with(prefix) || !e.name.ends_with(suffix) || e.name.ends_with(".lock") { continue }
+        if !live(std.path.join(dir, e.name), me) { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(e.name.clone())
+    }
+    found
+}

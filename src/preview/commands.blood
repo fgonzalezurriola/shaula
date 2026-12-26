@@ -1,0 +1,276 @@
+namespace shaula.preview
+
+/// What a key, a button or a menu row can ask for.
+@derive(Copy, Eq)
+enum Do {
+    Use(Tool)
+    Copy, Cut, Paste, PasteOutside, Save, SaveAs, Finish, Close
+    Undo, Redo, Duplicate, Delete, ChooseAll, Reset
+    CropTo, Blur, Erase, LightUp
+    Fit, Actual, Bigger, Smaller
+    CopyColor, UseColor, OpenFolder, AddImages, ExpandCanvas
+}
+
+const CTRL: u32 = 4
+const MORE: u32 = 5
+const SUPER: u32 = 0x400_0000
+
+const ESCAPE: u32 = 0xff1b
+const RETURN: u32 = 0xff0d
+const ENTER: u32 = 0xff8d
+const TAB: u32 = 0xff09
+const LEFT: u32 = 0xff51
+const UP: u32 = 0xff52
+const RIGHT: u32 = 0xff53
+const DOWN: u32 = 0xff54
+const PAD_SPACE: u32 = 0xff80
+const PAD: u32 = 0xffb0
+
+const KEYS: [(u32, u32, Do); 36] = [
+    ('c', CTRL, .Copy), ('x', CTRL, .Cut), ('v', CTRL, .Paste), ('v', MORE, .PasteOutside)
+    ('s', CTRL, .Save), ('s', MORE, .SaveAs), ('z', CTRL, .Undo), ('z', MORE, .Redo), ('y', CTRL, .Redo)
+    ('d', CTRL, .Duplicate), (0xffff, 0, .Delete)
+    ('a', CTRL, .ChooseAll), ('a', MORE, .ChooseAll), ('a', SUPER, .ChooseAll), ('a', SUPER | 1, .ChooseAll)
+    (TAB, 0, .CopyColor), ('f', 0, .Fit), ('+', 0, .Bigger), ('=', 0, .Bigger), ('-', 0, .Smaller), ('+', 1, .Bigger)
+    ('0', 0, .Use(.Eraser)), ('e', 0, .Use(.Eraser)), ('v', 0, .Use(.Select)), ('r', 0, .Use(.Frame)), ('a', 0, .Use(.Arrow))
+    ('l', 0, .Use(.Line)), ('t', 0, .Use(.Text)), ('p', 0, .Use(.Pen)), ('x', 0, .Use(.Pen)), ('h', 0, .Use(.Marker))
+    ('6', 0, .Use(.Pen)), ('7', 0, .Use(.Marker)), ('8', 0, .Use(.Measure)), ('9', 0, .Use(.Light)), ('5', 0, .Use(.Text))
+]
+const DIGITS: [(u32, Tool); 4] = [('1', .Select), ('2', .Frame), ('3', .Arrow), ('4', .Line)]
+
+/// The command of a chord. Digits also work on the keypad, and letters with
+/// Caps Lock on.
+fn command(key: u32, mods: u32) -> Option<Do> {
+    let k = if key >= PAD && key <= PAD + 9 { key - PAD + '0' } else if key >= 'A' && key <= 'Z' { key + 32 } else { key }
+    for (want, with, what) in KEYS { if k == want && mods == with { return .Some(what) } }
+    if mods == 0 { for (want, tool) in DIGITS { if k == want { return .Some(.Use(tool)) } } }
+    .None
+}
+
+fn is_space(key: u32) -> bool { key == ' ' || key == PAD_SPACE }
+fn is_enter(key: u32) -> bool { key == RETURN || key == ENTER }
+
+/// What the keyboard is for now: 0 the canvas, 1 the canvas with the Measure
+/// tool, 2 the text being typed, 3 some other text field.
+priv fn App.focus(a: App) -> u64 needs { ui.Gtk } {
+    if a.draft is .Some(_) { return 2 }
+    let f = ui.Gtk.window_focus(a.window)
+    if f.at != 0 && ui.Gtk.is_a(f, ui.Gtk.editable()) { return 3 }
+    if a.tool == .Measure { 1 } else { 0 }
+}
+
+/// Tells the desk which keys GTK must not see. Buttons would take the space
+/// bar and Tab, and the text view would take the shortcuts for the image.
+fn App.claim_keys(mut a: App) needs { ui.Gtk, std.Unsafe } {
+    let now = a.focus()
+    if a.draft is .Some(d) && ui.Gtk.window_focus(a.window) != d.view { let _ = ui.Gtk.focus(d.view) }
+    if now == a.shown.focus { return }
+    a.shown.focus = now
+    let keys: Vec<u64> = []
+    if now == 2 {
+        let typing: [u32; 6] = ['c', 'C', 's', 'S', RETURN, ENTER]
+        for k in typing {
+            keys.push(ui.chord(k, CTRL))
+            keys.push(ui.chord(k, MORE))
+        }
+        keys.push(ui.any(ESCAPE))
+    } else if now < 2 {
+        for (k, mods, _) in KEYS {
+            keys.push(ui.chord(k, mods))
+            if k >= 'a' && k <= 'z' { keys.push(ui.chord(k - 32, mods)) }
+        }
+        for k in [ESCAPE, RETURN, ENTER, ' ', PAD_SPACE] { keys.push(ui.any(k)) }
+        for n in 0u32..10 { keys.push(ui.chord(PAD + n, 0)) }
+        for (k, _) in DIGITS { keys.push(ui.chord(k, 0)) }
+        keys.push(ui.chord('q', 0))
+        if now == 1 { for k in [LEFT, UP, RIGHT, DOWN] { keys.push(ui.any(k)) } }
+    }
+    a.desk.claim(keys)
+}
+
+fn App.key(mut a: App, hit: ui.Hit) needs { shaula.Sys, std.sys.Stdio, ui.Gtk, std.Unsafe } {
+    let key = hit.n
+    if hit.kind == .KeyUp {
+        if is_space(key) {
+            a.space_down = false
+            if a.job != .Pan { a.end_space() }
+        }
+        return
+    }
+    let ctrl = hit.mods & CTRL != 0
+    let what = command(key, hit.mods)
+    match a.focus() {
+        2 => {
+            if key == ESCAPE || (is_enter(key) && ctrl) { a.finish_text() }
+            if what is .Some(w) && (w == .Copy || w == .Save || w == .SaveAs) { a.run(w) }
+            return
+        }
+        3 => { return }
+        1 => if a.job == .Idle {
+            let look: Option<Look> = if key == LEFT || key == RIGHT { .Some(.Across) } else if key == UP || key == DOWN { .Some(.Down) } else if key == TAB { .Some(.Around) } else { .None }
+            if look is .Some(l) {
+                a.gauge.look = l
+                a.gauge.outer = l != .Around && hit.mods & ui.SHIFT != 0
+                a.measure()
+                return
+            }
+        }
+        _ => {}
+    }
+    if is_space(key) {
+        if hit.mods & (CTRL | ui.ALT | SUPER) == 0 { a.start_space() }
+    } else if key == ESCAPE {
+        a.escape()
+    } else if key == 'q' && !ctrl {
+        a.done = true
+    } else if is_enter(key) {
+        if a.job == .Crop { let _ = a.crop(between(a.drag.from, a.drag.to), .None) } else if a.job == .Idle { a.run(.Finish) }
+    } else if what is .Some(w) {
+        a.run(w)
+    }
+}
+
+/// Holding the space bar pans, whatever the tool.
+priv fn App.start_space(mut a: App) needs { ui.Gtk } {
+    a.space_down = true
+    if a.before_space is .Some(_) { return }
+    if a.job == .Rub {
+        a.erase()
+        a.job = .Idle
+        a.start_fading()
+    }
+    a.before_space = .Some(a.tool)
+    if a.job == .Idle { a.tool = .Hand }
+}
+
+fn App.end_space(mut a: App) {
+    let .Some(t) = a.before_space.take() else { return }
+    if a.tool == .Hand { a.tool = t }
+}
+
+/// Undoes the nearest thing: the tool, the drag, the reading, the choice. With
+/// none of those left, it closes the window.
+priv fn App.escape(mut a: App) needs { ui.Gtk } {
+    if a.tool == .Eraser {
+        a.cancel()
+        a.tool = .Select
+    } else if a.job != .Idle {
+        a.cancel()
+    } else if a.gauge.found is .Some(_) {
+        a.gauge = Gauge { tolerance: a.gauge.tolerance }
+    } else if a.page.count() > 0 {
+        a.page.choose_none()
+    } else {
+        a.done = true
+    }
+}
+
+/// Whether a command would do something now, which is when its button works.
+fn App.can(a: App, what: Do) -> bool {
+    let chosen = a.page.count() > 0
+    let area = a.tool == .Select && a.page.area is .Some(_)
+    match what {
+        .Undo => a.page.last() is .Some(_)
+        .Redo => a.page.ahead() is .Some(_)
+        .Cut | .Duplicate | .Delete => chosen
+        .Paste => !a.page.clip.is_empty()
+        .ChooseAll => a.job == .Idle && !a.page.sheet.marks.is_empty()
+        .Reset => !a.page.sheet.marks.is_empty()
+        .CropTo => area || (a.tool == .Select && a.framed() is .Some(_))
+        .Blur | .Erase | .LightUp => area
+        .UseColor | .CopyColor => a.under is .Some(_)
+        _ => true
+    }
+}
+
+/// The rectangle chosen, which can be cropped to, and its mark.
+priv fn App.framed(a: App) -> Option<(Area, u64)> {
+    let .Some(i) = a.page.only() else { return .None }
+    let .Frame(f) = a.page.sheet.marks[i].shape else { return .None }
+    .Some((f.area, a.page.sheet.marks[i].id))
+}
+
+fn App.run(mut a: App, what: Do) needs { shaula.Sys, std.sys.Stdio, ui.Gtk, std.Unsafe } {
+    if !a.can(what) { return }
+    match what {
+        .Use(t) => a.use_tool(t)
+        .Copy => {
+            a.finish_text()
+            // The marks go to the editor's own clipboard and the whole image
+            // to the desktop's, so both kinds of paste work after it.
+            if a.page.count() > 0 { a.page.copy_marks() }
+            a.copy_out()
+        }
+        .Cut => {
+            a.page.copy_marks()
+            a.page.delete_marks()
+        }
+        .Paste => a.page.paste()
+        .PasteOutside => a.paste_outside()
+        .Save => a.save()
+        .SaveAs => a.ask_where()
+        .Finish => a.finish()
+        .Close => {
+            a.told.last = "close"
+            a.told.notified = false
+            a.done = true
+        }
+        .Undo | .Redo => {
+            let was = a.page.whole()
+            let _ = a.page.travel(what == .Undo)
+            if a.page.whole() != was { a.view.fit = true }
+        }
+        .Duplicate => a.page.duplicate()
+        .Delete => a.page.delete_marks()
+        .ChooseAll => a.page.choose { _ => true }
+        .Reset => a.page.reset_marks()
+        .CropTo => {
+            if a.page.area is .Some(r) { let _ = a.crop(r, .None) } else if a.framed() is .Some((r, id)) { let _ = a.crop(r, .Some(id)) }
+        }
+        .Blur => { let _ = a.page.hide(false) }
+        .Erase => { let _ = a.page.hide(true) }
+        .LightUp => if a.page.area is .Some(r) { let _ = a.page.light_up(r) }
+        .Fit => a.view.fit = true
+        .Actual => a.view.actual(a.page.whole())
+        .Bigger => a.view.grow(1.12)
+        .Smaller => a.view.grow(1.0 / 1.12)
+        .CopyColor => a.copy_color()
+        .UseColor => a.use_color()
+        .OpenFolder => { let _ = shaula.launch(["xdg-open", shaula.parent(a.path)], []) }
+        .AddImages => a.ask_images()
+        .ExpandCanvas => a.ask_space()
+    }
+}
+
+/// Changes tool, ending what the last one was doing. Crop with a rectangle
+/// chosen crops to it, and choosing the eraser twice goes back.
+priv fn App.use_tool(mut a: App, want: Tool) needs { ui.Gtk, std.Unsafe } {
+    if want == .Crop && a.tool == .Select && a.framed() is .Some((r, id)) && a.crop(r, .Some(id)) { return }
+    let t = if want == .Eraser && a.tool == .Eraser { a.before_eraser } else { want }
+    if t == .Eraser { a.before_eraser = a.tool }
+    if a.tool == .Eraser { a.erase() }
+    a.finish_text()
+    let panel = a.page.panel
+    if t != .Hand || a.job != .Idle { a.cancel() }
+    if t != .Select && t != .Hand { a.page.choose_none() }
+    a.tool = t
+    a.page.panel = match t {
+        .Pen | .Marker | .Text | .Eraser => t.kind()
+        .Hand => if panel == .Some(.Eraser) { .None } else { panel }
+        _ => .None
+    }
+    a.gauge.found = .None
+}
+
+/// Takes the colour under the pointer for what is chosen, or for what the tool
+/// draws. With a tool that draws nothing it becomes everyone's colour.
+priv fn App.use_color(mut a: App) needs { ui.Gtk } {
+    let .Some(c) = a.under else { return }
+    if a.page.only() is .Some(i) {
+        if a.page.sheet.marks[i].kind() is .Some(k) { a.paint_with(k, c) }
+    } else if a.tool != .Eraser && a.tool.kind() is .Some(k) {
+        a.paint_with(k, c)
+    } else {
+        for k in KINDS { if k != .Eraser { a.paint_with(k, c) } }
+    }
+}

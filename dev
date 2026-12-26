@@ -6,7 +6,8 @@ cd "${ROOT_DIR}"
 
 BUILD_DIR="${ROOT_DIR}/build"
 SHAULA_BIN="${BUILD_DIR}/shaula"
-OVERLAY_BIN="${BUILD_DIR}/src/overlay/shaula-overlay"
+OVERLAY_BIN="${BUILD_DIR}/shaula-overlay"
+BLOOD="$(command -v blood || echo "${HOME}/.blood/bin/blood")"
 QA_PROFILE="${SHAULA_QA_PROFILE:-fast}"
 ALLOW_INTRUSIVE_UI="${SHAULA_QA_ALLOW_INTRUSIVE_UI:-0}"
 
@@ -18,13 +19,12 @@ Usage:
   ./dev <command> [args...]
 
 Core:
-  build          Build Shaula and all helpers with Meson
+  build          Build Shaula and all helpers
   release        Build an optimized native release
-  release-arm    Build with SHAULA_MESON_CROSS_FILE for aarch64
-  test           Run Meson tests
+  test           Run the Blood tests and the contract scripts
   check          Run build + tests
-  strict-check   Rebuild and run the Meson tests with strict warnings
-  sanitize-check Rebuild and run Meson tests with ASan/UBSan
+  lint           Run the Blood linter
+  sanitize-check Run the Blood tests with ASan and UBSan
   doctor         Check local toolchain/runtime dependencies
   clean          Remove build and QA scratch artifacts
 
@@ -78,34 +78,6 @@ shaula_env() {
   # Commands launched from a terminal or service must use the active graphical
   # session; compositor detection remains Shaula's responsibility.
   import_graphical_session_environment
-  if [[ -z "${SHAULA_OVERLAY_HELPER_BIN:-}" &&
-        -x "${BUILD_DIR}/src/overlay/shaula-overlay" ]]; then
-    export SHAULA_OVERLAY_HELPER_BIN="${BUILD_DIR}/src/overlay/shaula-overlay"
-  fi
-  if [[ -z "${SHAULA_PREVIEW_HELPER_BIN:-}" &&
-        -x "${BUILD_DIR}/src/preview/shaula-preview" ]]; then
-    export SHAULA_PREVIEW_HELPER_BIN="${BUILD_DIR}/src/preview/shaula-preview"
-  fi
-  if [[ -z "${SHAULA_SETTINGS_HELPER_BIN:-}" &&
-        -x "${BUILD_DIR}/src/settings/shaula-settings" ]]; then
-    export SHAULA_SETTINGS_HELPER_BIN="${BUILD_DIR}/src/settings/shaula-settings"
-  fi
-  if [[ -z "${SHAULA_LAUNCHER_HELPER_BIN:-}" &&
-        -x "${BUILD_DIR}/src/settings/shaula-launcher" ]]; then
-    export SHAULA_LAUNCHER_HELPER_BIN="${BUILD_DIR}/src/settings/shaula-launcher"
-  fi
-  if [[ -z "${SHAULA_PORTAL_SCREENSHOT_HELPER_BIN:-}" &&
-        -x "${BUILD_DIR}/src/capture/shaula-portal-screenshot" ]]; then
-    export SHAULA_PORTAL_SCREENSHOT_HELPER_BIN="${BUILD_DIR}/src/capture/shaula-portal-screenshot"
-  fi
-  if [[ -z "${SHAULA_CROP_HELPER_BIN:-}" &&
-        -x "${BUILD_DIR}/src/capture/shaula-crop-image" ]]; then
-    export SHAULA_CROP_HELPER_BIN="${BUILD_DIR}/src/capture/shaula-crop-image"
-  fi
-  if [[ -z "${SHAULA_SHORTCUT_PROVIDER:-}" &&
-        -x "${BUILD_DIR}/src/shortcuts/shaula-shortcut-provider" ]]; then
-    export SHAULA_SHORTCUT_PROVIDER="${BUILD_DIR}/src/shortcuts/shaula-shortcut-provider"
-  fi
   if [[ -z "${NIRI_SOCKET:-}" ]]; then
     local candidate
     candidate="$(find "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" -maxdepth 1 -type s -name 'niri*.sock' 2>/dev/null | head -n 1 || true)"
@@ -123,19 +95,8 @@ build() {
 }
 
 release() {
-  meson setup build-release --wipe --prefix=/usr --buildtype=release --strip \
-    -Db_lto=true
+  meson setup build-release --wipe --prefix=/usr --buildtype=release
   meson compile -C build-release
-}
-
-release-arm() {
-  if [[ -z "${SHAULA_MESON_CROSS_FILE:-}" ]]; then
-    echo "SHAULA_MESON_CROSS_FILE is required for release-arm" >&2
-    return 2
-  fi
-  meson setup build-release-arm --wipe --prefix=/usr --buildtype=release \
-    --cross-file "${SHAULA_MESON_CROSS_FILE}" -Db_lto=true
-  meson compile -C build-release-arm
 }
 
 run_shaula() {
@@ -148,7 +109,7 @@ doctor() {
   local fail=0
   echo "Shaula doctor"
 
-  for tool in cc meson ninja pkg-config jq wl-copy; do
+  for tool in "${BLOOD}" clang meson ninja pkg-config rsvg-convert jq wl-copy; do
     if have "${tool}"; then
       echo "ok ${tool}=$(command -v "${tool}")"
     else
@@ -164,7 +125,7 @@ doctor() {
     fi
   done
 
-  if pkg-config --exists gtk4 gtk4-layer-shell-0 gdk-pixbuf-2.0 cairo json-glib-1.0 2>/dev/null; then
+  if pkg-config --exists gtk4 gtk4-layer-shell-0 2>/dev/null; then
     echo "ok gtk4-layer-shell deps"
   else
     echo "missing gtk4-layer-shell pkg-config deps"
@@ -176,27 +137,13 @@ doctor() {
   echo "env WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-}"
   echo "env XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-}"
   echo "optional NIRI_SOCKET=${NIRI_SOCKET:-missing}"
-  echo "dev SHAULA_SHORTCUT_PROVIDER=${SHAULA_SHORTCUT_PROVIDER:-missing}"
 
   return "${fail}"
 }
 
-strict_check() {
-  local build_dir="${1}"
-  shift
-  meson setup "${build_dir}" --wipe -Dwerror=true "$@"
-  meson compile -C "${build_dir}"
-  meson test -C "${build_dir}" --print-errorlogs
-}
-
 sanitize_check() {
-  local compiler="${CC:-cc}"
-  local lundef=true
-  if [[ "${compiler##*/}" == *clang* ]]; then
-    lundef=false
-  fi
-  strict_check build-sanitize -Db_sanitize=address,undefined \
-    -Db_lundef="${lundef}"
+  "${BLOOD}" test --asan
+  "${BLOOD}" test --ubsan
 }
 
 clean() {
@@ -569,9 +516,6 @@ build)
 release)
     release
     ;;
-release-arm)
-    release-arm
-    ;;
   test)
     build
     meson test -C "${BUILD_DIR}" --print-errorlogs "$@"
@@ -580,8 +524,8 @@ release-arm)
     build
     meson test -C "${BUILD_DIR}" --print-errorlogs
     ;;
-  strict-check)
-    strict_check build-strict
+  lint)
+    "${BLOOD}" lint
     ;;
   sanitize-check)
     sanitize_check

@@ -1,0 +1,11 @@
+/// The editor a capture opens in. `ffi` is empty: it only lets `main` open the
+/// memory in which `ui` receives GTK's events.
+Package {
+    name: "preview"
+    entry: "shaula.preview.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "shaula" }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

@@ -1,12 +1,12 @@
 # Shaula Context
 
-Last updated: 2026-12-10
+Last updated: 2026-12-26
 
 ## Current release
 
-The current release is **v0.1.13**. The production application,
-helpers, tests, packaging, and release workflows are implemented in C and built
-with Meson. The earlier v0.1.6 image-composition proposal is retained only as
+The current release is **v0.1.13**, written in C on `master`. This is the
+`blood` branch, an unreleased rewrite of the same version in Blood; see the next
+section. The earlier v0.1.6 image-composition proposal is retained only as
 historical design input in `docs/plan-v0.1.6.md`; the bounded composition and
 expandable-canvas implementation is part of this release.
 
@@ -41,12 +41,32 @@ labels while preserving the existing shortcuts and 24-entry history bound.
 The CLI also accepts `shaula run` as a compatibility alias for `shaula launch`;
 the desktop entry continues to use `launch`.
 
+## Blood rewrite (branch `blood`)
+
+This branch replaces all C code with Blood 0.0.22 as an experiment. It is not a
+release and `master` stays in C. ADR-0007 has the decision, the measurements,
+and the risks. `spec/blood-implementation.md` has the packages, build modes, and
+coding rules.
+
+- Callbacks that GTK reads as `gboolean` return `i32`. Blood's `bool` fills one
+  byte and GTK reads four, so a `bool` leaves garbage that only shows in
+  optimized builds.
+- Run `blood check` before parallel builds on a new `.blood` folder. Meson does
+  it through the `check` target. Without it, parallel builds fail with "source
+  was superseded by a newer owner".
+- Preview keeps the scaled screenshot between frames and draws toolbar icons
+  when their group first appears.
+- Compared with C in a nested Niri: 107 CLI cases, the overlay and its protocol
+  output, launcher, Settings, and Preview tools.
+- Not run: the CI and release workflows, the AArch64 build, GNOME, KDE, and
+  daily use in a real session.
+
 ## CLI and agent contract
 
-`src/commands/meta_command.c` owns the plain-text meta commands: `--help`/`-h`/
+`src/cli/main.blood` owns the plain-text meta commands: `--help`/`-h`/
 `help`, `--version`/`-V`/`version`, and `--skills`/`skills`. Extra arguments
-return `ERR_CLI_USAGE`. The version is compiled from the Meson project version
-through `SHAULA_VERSION`. `--skills` prints an installable `SKILL.md`; update it
+return `ERR_CLI_USAGE`. `VERSION` in `src/core/json.blood`
+must match the Meson project version, and the release contract checks it. `--skills` prints an installable `SKILL.md`; update it
 and the help text whenever capture flags change. `shaula settings --json` links
 to both and advertises captures with `--headless`, except `capture_area`, which
 opens a picker and lists the four `--no-*` flags.
@@ -90,11 +110,9 @@ takes `retryable` from the error taxonomy and escapes the compositor label. The
 recent-captures cache ignores symlinks and orders by nanosecond mtime. Config
 saves keep the newest 5 regular `config.toml.shaula-backup-*` files.
 
-Focused-output probes, Preview helper results, and Settings `config show` input
-are parsed with JSON-GLib. Duplicate keys resolve to the last value and an
-escaped NUL ends the string. Ubuntu 24.04 CI uses JSON-GLib 1.8, which accepts
-more malformed input than 1.10, so tests only assert syntax errors both reject.
-Settings now decodes JSON escapes in paths.
+Focused-output probes and Preview results are parsed with Blood's `std.json`.
+Settings reads the configuration in its own process instead of running
+`shaula config show`.
 
 The agent CLI change passed `./dev check` and `./dev strict-check` (36 tests each, before
 the suite was trimmed),
@@ -106,7 +124,7 @@ not on those compositors. The next section replaces that gap.
 
 ## Wayland compatibility
 
-`src/compositor/wayland_session.{c,h}` reads the compositor's protocol list and
+`src/core/wayland.blood` reads the compositor's protocol list and
 outputs, and ADR-0003 describes how that selects the capture route. v0.1.11 and
 older routed by desktop name and returned `ERR_UNSUPPORTED_COMPOSITOR` on
 `ubuntu:GNOME`, COSMIC, Cinnamon, Pantheon, Budgie, XFCE, and LXQt. `explore` now
@@ -136,7 +154,7 @@ Shells started outside the desktop session have no `WAYLAND_DISPLAY`: an agent
 host or terminal multiplexer launched before login, ssh, systemd services. On
 2026-12-10 the T3 Code terminal and its agents failed with
 `ERR_UNSUPPORTED_COMPOSITOR`, because T3 Code started 18 s before niri.
-`src/runtime/session_env.{c,h}` runs first in `main()` and fills the variables:
+`src/core/session.blood` runs first in `main()` and fills the variables:
 
 - it takes `WAYLAND_DISPLAY` from `systemctl --user show-environment`, which
   niri-session, GNOME, KDE and uwsm fill, together with `NIRI_SOCKET` and
@@ -162,7 +180,7 @@ widget, with its position and options, from the newest settings backup.
 
 ## Noctalia 5
 
-ADR-0006 records how setup integrates with Noctalia 5 (`src/config/noctalia_v5.c`,
+ADR-0006 records how setup integrates with Noctalia 5 (`src/core/noctalia.blood`,
 plugin in `integrations/noctalia-v5/shaula/`). Through v0.1.12, setup and
 `./dev` only knew Noctalia 4. On Noctalia 5 setup reported the integration as
 installed while Noctalia ignored the files it wrote, and `./dev dev-install`
@@ -186,8 +204,8 @@ plugin` needs an `onIpc` callback. Its Luau is unchanged from the hand-made port
 ## Capture latency and overlay targeting
 
 The frozen overlay background is an uncompressed PNG (`grim -l 0`, grim 1.4+),
-and the crop helper and Preview exports save with GDK Pixbuf compression 2. On
-the 1080p development output this cut the background from 249 to 26 ms and a
+and crops and Preview exports use a fast compression level. On the 1080p
+development output the C version measured that this cut the background from 249 to 26 ms and a
 1900x1000 crop from 666 to 79 ms. File size depends on content: that crop was 5%
 smaller, and an annotated UI export was 27% larger than Cairo's. Killed captures
 can leave a background behind; the next frozen capture removes it under the
@@ -202,7 +220,7 @@ cannot map the overlay, so the background never shows several outputs.
 
 ## Preview launch contract
 
-`shaula_config_preview_environment_apply()` sets every config-driven
+`Config.preview_vars` sets every config-driven
 `shaula-preview` variable for both `capture` and `preview`. The Zig port had
 dropped the notification toggles, the window size for captures, and
 copy-on-accept. Captures with copy enabled now copy immediately and again on
@@ -240,19 +258,17 @@ Capture routing follows ADR-0003:
 - Other supported Wayland sessions use the Screenshot portal route.
 - Missing or unavailable routes return deterministic errors.
 - The release and installer payload includes the CLI, overlay, Preview,
-  Settings, shortcut provider, portal screenshot helper, crop helper, desktop
+  Settings, launcher, shortcut provider, portal screenshot helper, desktop
   entry, icons, Noctalia integration, and release manifest.
 
-The `./dev` live commands export build-tree helper paths explicitly, so they
-exercise the current checkout rather than relying on a previous local install.
+Every program looks for the others next to itself first, so the `./dev` live
+commands exercise the current checkout and not an older installation.
 
-The GTK surfaces are split by responsibility: annotations into model, `_hit`, and
-`_render`; the Preview canvas into input, `_tools`, and `_render`; Settings into
-`native_gtk_settings.c` plus `settings_ui_{sections,shortcuts}.c`; and the overlay
-into `native_gtk_overlay.c` plus `overlay_{render,toolbar}.c`. Each helper's entry
-point owns one UI state instance and passes it through `user_data`; there are no
-file-global UI singletons. Internal headers (`*_internal.h`, `settings_ui.h`,
-`overlay_ui.h`) are private to those modules.
+`spec/architecture.md` lists the packages and what each module owns, and
+`spec/blood-implementation.md` has the rules for writing them. In short:
+`src/core` is the library without windows or foreign code, `src/cli` and
+`src/tools` are the programs without a window, `src/ui` is the only binding to
+GTK, and `src/overlay`, `src/windows`, and `src/preview` are the windows.
 
 The generic shortcut module is shared by Settings, `shaula setup`, and explicit
 `shaula shortcuts` commands. It prefers a verified XDG GlobalShortcuts portal
@@ -348,7 +364,7 @@ Deterministic outcomes of that test seam are:
 
 ## Capture history
 
-`shaula_capture_state_history_path()` owns the history location:
+`src/core/store.blood` owns the history location:
 `SHAULA_HISTORY_FILE` when set, otherwise
 `$XDG_STATE_HOME/shaula/history/latest.v1` (default `~/.local/state`). Writers
 create missing parents with mode 0700. Entries carry a 1-based string `id` with
@@ -391,8 +407,8 @@ Tag release CI publishes both `aur/shaula` and `aur/shaula-bin` to the AUR as
 `<version>-1`, with final immutable checksums and regenerated `.SRCINFO` files in
 the temporary AUR clones.
 
-- `shaula` builds the Meson/C source tree from the release tag on x86_64 and
-  AArch64.
+- `shaula` builds the release tag from source on x86_64 and AArch64. It
+  downloads the pinned Blood toolchain, because no distribution packages it.
 - `shaula-bin` selects the matching x86_64 or AArch64 release archive and
   installs the complete manifest-backed payload.
 - `wl-clipboard` is a required runtime dependency for both packages.
@@ -513,17 +529,14 @@ workflow replaces those markers only in writable AUR clones before pushing.
 
 ## Test suite
 
-`./dev check`, `./dev strict-check`, and `./dev sanitize-check` each run 11 Meson
-tests: 8 `unit` tests in `tests/unit/` and 3 `contract` tests in `scripts/qa/`.
-The capture scripts use private XDG directories; they previously evicted the
-developer's recent captures and replaced `previous-area` on every run.
-`.github/workflows/c-build.yml` runs the 8 `unit` tests plus the self-contained
-`command-compatibility` contract test. The Zig-port micro-unit tests, legacy integration, E2E, and benchmark scripts,
-and `tests/fixtures/` are removed. `scripts/qa/` keeps only scripts run by Meson,
-release CI, or `./dev qa`; its README lists them. The 36-test counts below
-predate this trim.
+`./dev check` runs 4 Meson tests: `blood` (24 unit tests, written next to the
+code) and the 3 `contract` tests in `scripts/qa/`. The capture scripts use
+private XDG directories. `.github/workflows/build.yml` runs `blood` and
+`command-compatibility`, and the unit tests again under ASan and UBSan.
+`scripts/qa/` keeps only scripts run by Meson, release CI, or `./dev qa`; its
+README lists them. The 36-test counts below belong to the C version.
 
-## Verified release state
+## Verified release state (C version)
 
 The v0.1.9 composition, save, shortcut, setup, installer, and documentation
 changes have passed strict Werror and ASan/UBSan builds with all 36 tests in
@@ -555,9 +568,6 @@ The current source state has passed:
 - Build and release containers install the required `wl-clipboard` runtime, and
   both workflows use the same writable-copy AUR metadata validation.
 - GitHub workflows use Node.js 24-based v5 checkout and artifact actions.
-- GitHub Clang ASan/UBSan builds require explicit conversion of
-  `g_io_error_from_errno()` results before passing them to `g_set_error()`;
-  `CC=clang ./dev sanitize-check` covers this warning-as-error path locally.
 - Release AUR publication requires the `AUR_SSH_KEY` repository secret and now
   fails before SSH setup with an explicit GitHub Actions error when it is absent.
 - The release workflow hardens publication: a tag-scoped `concurrency` group

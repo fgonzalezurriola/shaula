@@ -12,13 +12,13 @@ Shaula's core experience requires capture, area selection, Preview, saving, and 
 
 ### Clipboard module
 
-`src/clipboard/` is the single clipboard seam for Capture, CLI commands, and Preview. Callers publish either PNG bytes or UTF-8 text and receive one deterministic status. They do not spawn desktop tools or manage ownership.
+`src/core/clipboard.blood` is the single clipboard seam for Capture, CLI commands, and Preview. Callers publish either PNG bytes or UTF-8 text and receive one deterministic status. They do not spawn desktop tools or manage ownership.
 
 Each publish pipes the complete PNG or UTF-8 payload to `wl-copy --type <mime>` through the central process-execution module. `wl-copy` uses Wayland data-control, owns the selection after Shaula exits, and returns a nonzero status when publication fails. Callers retain deterministic Shaula status and `ERR_*` mapping without managing the external process directly.
 
 ### Capture backend decision
 
-`src/capabilities/runtime.{c,h}` remains the single backend-decision seam. A backend is selected only after its prerequisite is verified:
+`src/core/capabilities.blood` remains the single backend-decision seam. A backend is selected only after its prerequisite is verified:
 
 - the session's Wayland registry decides whether the native route exists: it needs `zwlr_layer_shell_v1` for the overlay, plus `zwlr_screencopy_manager_v1` or `ext-image-copy-capture-v1` output capture. When only the ext protocol exists, a one-pixel `grim` capture verifies it, because `grim` before 1.5 lacks support;
 - sessions with the native route use the `grim-wlroots` adapter only when `grim` is present;

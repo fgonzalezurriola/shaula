@@ -1,0 +1,12 @@
+Package {
+    name: "overlay"
+    entry: "shaula.overlay.main"
+    deps: [
+        Dep { name: "shaula" }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["gtk_layer_*"]
+        common: Link { libs: ["gtk4-layer-shell"] }
+    }
+}

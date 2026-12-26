@@ -1,0 +1,202 @@
+namespace shaula
+
+/// Pixels as a PNG stores them: rows of `channels` bytes per pixel, no padding.
+pub struct Picture {
+    pub w: u64
+    pub h: u64
+    /// 1 grey, 2 grey and alpha, 3 RGB, 4 RGBA.
+    pub channels: u64
+    pub data: Vec<u8>
+}
+
+/// Reads the PNG kinds screenshot tools write: 8 or 16 bits per channel, no
+/// palette, not interlaced. `.None` for anything else or a broken file.
+pub fn read_picture(d: [u8]) -> Option<Picture> {
+    let (w32, h32) = whole_png(d) ?? { return .None }
+    let w = w32.to_u64()
+    let h = h32.to_u64()
+    let depth = d[24].to_u64()
+    let channels: u64 = match d[25] {
+        0 => 1
+        2 => 3
+        4 => 2
+        6 => 4
+        _ => { return .None }
+    }
+    if (depth != 8 && depth != 16) || d[28] != 0 || w > 65536 || h > 65536 { return .None }
+    let zipped: Vec<u8> = []
+    let at: u64 = 8
+    while at + 12 <= d.len() {
+        let len = be32(d, at).to_u64()
+        if std.bytes.starts_with(d[at + 4..at + 8], "IDAT") { zipped.push_bytes(d[at + 8..at + 8 + len]) }
+        at += len + 12
+    }
+    let wide = depth / 8 * channels
+    let row = w * wide
+    let size = (row + 1) * h
+    let raw = std.compress.deflate.inflate_zlib(zipped, std.compress.deflate.Options { max_out: size, max_blocks: 16_000_000, size_hint: size }) ?? { return .None }
+    if raw.len() != size { return .None }
+    let out: Vec<u8> = Vec.filled(row * h, 0)
+    for y in 0..h {
+        let from = y * (row + 1)
+        if !unfilter(mut out, y * row, row, wide, raw[from], raw.view_of()[from + 1..from + 1 + row]) { return .None }
+    }
+    if depth == 16 { out = [out[i * 2] for i in 0..w * h * channels] }
+    .Some(Picture { w, h, channels, data: move out })
+}
+
+/// Undoes one row's filter into `out` at `to`; the row above ends there.
+priv fn unfilter(mut out: Vec<u8>, to: u64, row: u64, wide: u64, kind: u8, line: [u8]) -> bool {
+    match kind {
+        0 => out.copy_from_slice(to, line, 0, row)
+        1 => {
+            for i in 0..row {
+                let a = if i >= wide { out[to + i - wide] } else { 0 }
+                out[to + i] = line[i].wrapping_add(a)
+            }
+        }
+        2 => {
+            for i in 0..row {
+                let b = if to > 0 { out[to + i - row] } else { 0 }
+                out[to + i] = line[i].wrapping_add(b)
+            }
+        }
+        3 => {
+            for i in 0..row {
+                let a: u32 = if i >= wide { out[to + i - wide].to_u32() } else { 0 }
+                let b: u32 = if to > 0 { out[to + i - row].to_u32() } else { 0 }
+                out[to + i] = line[i].wrapping_add(((a + b) / 2).to_u8())
+            }
+        }
+        4 => paeth(mut out, to, row, wide, line)
+        _ => { return false }
+    }
+    true
+}
+
+/// The filter most encoders pick. Each channel keeps its left and corner
+/// neighbours in registers, which halves the time a photo takes.
+priv fn paeth(mut out: Vec<u8>, to: u64, row: u64, wide: u64, line: [u8]) {
+    for k in 0..wide {
+        let a: i32 = 0
+        let c: i32 = 0
+        let i = k
+        while i < row {
+            let b: i32 = if to > 0 { out[to + i - row].to_i32() } else { 0 }
+            let pa = b - c
+            let pb = a - c
+            let pc = (pa + pb).abs()
+            let near = if pa.abs() <= pb.abs() && pa.abs() <= pc { a } else if pb.abs() <= pc { b } else { c }
+            let v = line[i].wrapping_add(near.to_u8())
+            out[to + i] = v
+            a = v.to_i32()
+            c = b
+            i += wide
+        }
+    }
+}
+
+/// The part inside the rectangle, which must lie within the picture.
+pub fn Picture.crop(p: Picture, x: u64, y: u64, w: u64, h: u64) -> Picture {
+    let out: Vec<u8> = Vec.with_capacity(w * h * p.channels)
+    for r in y..y + h {
+        let from = (r * p.w + x) * p.channels
+        out.push_bytes(p.data.view_of()[from..from + w * p.channels])
+    }
+    Picture { w, h, channels: p.channels, data: move out }
+}
+
+/// Grey pictures get their colours repeated, so edits only meet RGB and RGBA.
+pub fn Picture.coloured(move p: Picture) -> Picture {
+    if p.channels >= 3 { return p }
+    let out: Vec<u8> = Vec.with_capacity(p.w * p.h * (p.channels + 2))
+    for i in 0..p.w * p.h {
+        for _ in 0..3 { out.push(p.data[i * p.channels]) }
+        if p.channels == 2 { out.push(p.data[i * 2 + 1]) }
+    }
+    Picture { w: p.w, h: p.h, channels: p.channels + 2, data: move out }
+}
+
+pub fn Picture.is_opaque(p: Picture) -> bool {
+    if p.channels == 4 { for i in 0..p.w * p.h { if p.data[i * 4 + 3] != 255 { return false } } }
+    true
+}
+
+/// The same without alpha.
+pub fn Picture.plain(p: Picture) -> Picture {
+    if p.channels == 3 { return p.clone() }
+    let out: Vec<u8> = Vec.with_capacity(p.w * p.h * 3)
+    for i in 0..p.w * p.h { for c in 0u64..3 { out.push(p.data[i * 4 + c]) } }
+    Picture { w: p.w, h: p.h, channels: 3, data: move out }
+}
+
+/// Cuts out of a frame the region the user saw on a `surface_w` by
+/// `surface_h` view of it, and stores it. Partial pixels count as inside, so
+/// scaled outputs lose no edge.
+pub fn crop_png(from: str, to: str, local: Area, surface_w: u32, surface_h: u32) -> Option<(u32, u32)> needs { std.sys.Fs } {
+    if surface_w == 0 || surface_h == 0 { return .None }
+    let data = std.sys.Fs.read(from) ?? { return .None }
+    let p = read_picture(data.view_of()) ?? { return .None }
+    let (left, right) = span(local.x, local.w, p.w, surface_w)
+    let (top, bottom) = span(local.y, local.h, p.h, surface_h)
+    let part = p.crop(left, top, right - left, bottom - top)
+    // Level 2 takes a tenth of the default's time for a file as small.
+    if (try put_file(to, part.png(2))) is .Err(_) { return .None }
+    .Some((part.w.to_u32(), part.h.to_u32()))
+}
+
+priv fn span(at: i32, len: u32, pixels: u64, surface: u32) -> (u64, u64) {
+    let scale = pixels.to_f64() / surface.to_f64()
+    let from = std.num.clamp((at.to_f64() * scale).floor().to_i64(), 0, pixels.to_i64() - 1)
+    let end = std.num.clamp(((at.to_f64() + len.to_f64()) * scale).ceil().to_i64(), from + 1, pixels.to_i64())
+    (from.to_u64(), end.to_u64())
+}
+
+/// The picture as a PNG file. Rows are stored as differences to the pixel on
+/// their left, which compresses screenshots well at the fast levels.
+pub fn Picture.png(p: Picture, level: u8) -> Vec<u8> {
+    let row = p.w * p.channels
+    let raw: Vec<u8> = Vec.filled((row + 1) * p.h, 0)
+    for y in 0..p.h {
+        let to = y * (row + 1)
+        let from = y * row
+        raw[to] = 1
+        let line = p.data.view_of()[from..from + row]
+        for i in 0..std.num.min(row, p.channels) { raw[to + 1 + i] = line[i] }
+        for i in p.channels..row { raw[to + 1 + i] = line[i].wrapping_sub(line[i - p.channels]) }
+    }
+    let out: Vec<u8> = Vec.with_capacity(raw.len() / 4 + 1024)
+    out.push_bytes(PNG_MAGIC)
+    let head: Vec<u8> = []
+    head.push_u32_be(p.w.to_u32())
+    head.push_u32_be(p.h.to_u32())
+    head.push(8)
+    head.push(match p.channels {
+        1 => 0
+        2 => 4
+        3 => 2
+        _ => 6
+    })
+    for _ in 0..3 { head.push(0) }
+    chunk(mut out, "IHDR", head)
+    chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(raw, level))
+    chunk(mut out, "IEND", [])
+    out
+}
+
+priv fn chunk(mut out: Vec<u8>, kind: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let from = out.len()
+    out.push_str(kind)
+    out.push_bytes(data)
+    out.push_u32_be(std.hash.crc32(out.view_of()[from..out.len()]))
+}
+
+test "a picture survives being written and read, also cropped" {
+    let p = Picture { w: 5, h: 4, channels: 3, data: [(i * 37 % 251).to_u8() for i in 0u64..60] }
+    let .Some(q) = read_picture(p.png(2)) else { assert false; return }
+    assert q.w == 5 && q.h == 4 && q.data == p.data
+    let c = q.crop(1, 2, 2, 1)
+    assert c.data == [p.data[33], p.data[34], p.data[35], p.data[36], p.data[37], p.data[38]]
+    assert span(0, 1, 3, 2) == (0u64, 2u64) && span(1, 1, 3, 2) == (1u64, 3u64) && span(-5, 1, 3, 2) == (0u64, 1u64)
+}

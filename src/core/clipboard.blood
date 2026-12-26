@@ -1,0 +1,83 @@
+namespace shaula
+
+@derive(Copy, Eq)
+pub enum NoCopy { InvalidArgument, Unavailable, ReadFailed, TooLarge, IoFailed, Timeout, ProtocolInvalid, ProviderFailed }
+
+/// The token clipboard errors carry in `details`.
+pub fn NoCopy.token(n: NoCopy) -> str {
+    match n {
+        .InvalidArgument => "invalid_argument"
+        .Unavailable => "unavailable"
+        .ReadFailed => "read_failed"
+        .TooLarge => "payload_too_large"
+        .IoFailed => "io_failed"
+        .Timeout => "timeout"
+        .ProtocolInvalid => "protocol_invalid"
+        .ProviderFailed => "provider_failed"
+    }
+}
+
+priv const MAX_PNG: u64 = 134_217_728
+priv const MAX_TEXT: u64 = 4_194_304
+
+priv fn turned_off() -> bool needs { std.sys.Env } { flag("SHAULA_CLIPBOARD_AVAILABLE") == .Some(false) }
+
+pub fn clipboard_available() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if turned_off() { return false }
+    let tool = if var("SHAULA_CLIPBOARD_PROVIDER_BIN") is .Some(p) { p.clone() } else { helper("SHAULA_WL_COPY_BIN", "wl-copy") }
+    if tool.contains("/") { is_file(tool) } else { find_tool(tool, []) is .Some(_) }
+}
+
+/// Offers `data` on the clipboard. wl-copy uses data-control, so it needs no
+/// focused window; it stays behind to serve the data and is left running.
+priv fn publish(mime: str, data: [u8]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoCopy } {
+    if turned_off() { fail NoCopy.Unavailable }
+    if var("SHAULA_CLIPBOARD_PROVIDER_BIN") is .Some(provider) {
+        let input = std.bytes.Bytes.new()
+        input.push_str("SHAULA-CLIPBOARD/1\nmime:$mime\nlength:${data.len}\n\n")
+        input.push_bytes(data)
+        let limit = number("SHAULA_CLIPBOARD_READY_TIMEOUT_MS", 60000, 5000)
+        return match start_detached([provider.clone()], input.view_of(), "READY shaula-clipboard/1\n", std.num.max(limit, 1) * 1_000_000) {
+            .Ready => ()
+            .Unavailable => fail NoCopy.Unavailable
+            .Late => fail NoCopy.Timeout
+            .WrongReply => fail NoCopy.ProtocolInvalid
+            .Exited => fail NoCopy.ProviderFailed
+            .Broken => fail NoCopy.IoFailed
+        }
+    }
+    let code = run_input([helper("SHAULA_WL_COPY_BIN", "wl-copy"), "--type", mime.clone()], data)
+    let .Some(status) = code else { fail NoCopy.Unavailable }
+    if status != 0 { fail NoCopy.ProviderFailed }
+}
+
+pub fn copy_png(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoCopy } {
+    let bytes = std.sys.Fs.read(path) ?? { fail NoCopy.ReadFailed }
+    if bytes.is_empty() { fail NoCopy.ReadFailed }
+    if bytes.len() > MAX_PNG { fail NoCopy.TooLarge }
+    publish("image/png", bytes.view_of())?
+}
+
+pub fn copy_text(text: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoCopy } {
+    if text.is_empty() { fail NoCopy.InvalidArgument }
+    if text.len() > MAX_TEXT { fail NoCopy.TooLarge }
+    publish("text/plain;charset=utf-8", text)?
+}
+
+priv const PNG_MAGIC: [u8; 8] = [0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a]
+
+pub fn is_png(bytes: [u8]) -> bool { std.bytes.starts_with(bytes, PNG_MAGIC) }
+
+/// Saves the image on the clipboard as a PNG file.
+pub fn paste_png(to: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoCopy } {
+    if turned_off() { fail NoCopy.Unavailable }
+    let argv: Vec<str> = [helper("SHAULA_WL_PASTE_BIN", "wl-paste"), "--no-newline", "--type", "image/png"]
+    let .Ok(out) = (try std.sys.run_bytes(command(argv, []), MAX_PNG)) else { fail NoCopy.TooLarge }
+    if out.spawn is .Some(_) { fail NoCopy.Unavailable }
+    // wl-paste exits nonzero when the selection offers no image/png.
+    if exit_code(out.status) != 0 || !is_png(out.stdout.view_of()) { fail NoCopy.ReadFailed }
+    try {
+        make_dirs(parent(to), 0o755)?
+        put_file(to, out.stdout.view_of())?
+    } catch { std.sys.IoError { .. } => fail NoCopy.IoFailed }
+}

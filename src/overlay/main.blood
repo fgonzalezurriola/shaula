@@ -1,0 +1,332 @@
+namespace shaula.overlay
+
+/// The layer-shell calls that make the window cover panels and take the keyboard.
+pub extern service Layer {
+    fn supported() -> bool = "gtk_layer_is_supported"
+    fn init(w: ui.Obj) = "gtk_layer_init_for_window"
+    fn space(w: ui.Obj, @ptr name: [u8]) = "gtk_layer_set_namespace"
+    fn layer(w: ui.Obj, layer: u32) = "gtk_layer_set_layer"
+    fn screen(w: ui.Obj, m: ui.Obj) = "gtk_layer_set_monitor"
+    fn keyboard(w: ui.Obj, mode: u32) = "gtk_layer_set_keyboard_mode"
+    fn anchor(w: ui.Obj, edge: u32, on: bool) = "gtk_layer_set_anchor"
+    fn exclusive(w: ui.Obj, zone: i32) = "gtk_layer_set_exclusive_zone"
+}
+
+const RATIOS: [(str, i32, i32); 9] = [
+    ("Free", 0, 0)
+    ("1:1 Square", 1, 1)
+    ("16:9 Widescreen", 16, 9)
+    ("4:3 Standard", 4, 3)
+    ("3:2 Photo", 3, 2)
+    ("16:10 Desktop", 16, 10)
+    ("9:16 Vertical", 9, 16)
+    ("4:5 Portrait", 4, 5)
+    ("3:4 Phone photo", 3, 4)
+]
+
+enum Act { Drag, Move, Key, Size, Confirm, Cancel, Ratios, Ratio(u64) }
+
+/// How the parent wants this selection made, from its environment variables.
+/// Malformed optional values count as absent, so selection still works.
+struct Launch { quick: bool, ratio: Option<Ratio>, background: str, output: str, start: Option<Region>, strict: bool }
+
+struct Bar { box: ui.Obj, ratio: ui.Obj, menu: ui.Obj, rows: Vec<ui.Obj> }
+
+struct App {
+    launch: Launch
+    desk: ui.Desk<Act>
+    window: ui.Obj
+    canvas: ui.Obj
+    bar: Option<Bar>
+    bar_at: Spot
+    background: Option<ui.Image>
+    pick: Selection
+    cursor: Cursor
+    look: Option<Look> = .None
+}
+
+/// Prints one JSON outcome. Exits 0 for a choice or a cancel, and 36 with
+/// ERR_OVERLAY_UNAVAILABLE when the compositor cannot host the overlay.
+pub fn main() -> u8 needs { shaula.Sys, std.sys.Stdio } {
+    provide { ui.Gtk, Layer, std.Unsafe } {
+        // Cairo shows the first frame sooner than starting up GL or Vulkan.
+        let _ = ui.Gtk.setenv(ui.z("GSK_RENDERER"), ui.z("cairo"), false)
+        run()
+    }
+}
+
+priv fn say(o: shaula.Outcome) needs { std.sys.Stdio } { shaula.say("${o.json()}\n") }
+
+priv fn unavailable(why: str) -> u8 needs { std.sys.Stdio } {
+    say(.Failed { code: "ERR_OVERLAY_UNAVAILABLE", message: why.clone() })
+    36
+}
+
+priv fn run() -> u8 needs { shaula.Sys, std.sys.Stdio, ui.Gtk, Layer, std.Unsafe } {
+    if shaula.var("SHAULA_OVERLAY_HELPER_FORCE_UNAVAILABLE") is .Some(_) { return unavailable("forced unavailable") }
+    if shaula.var("SHAULA_OVERLAY_HELPER_FORCE_TIMEOUT") is .Some(_) {
+        std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000_000 })
+        return 37
+    }
+    let .Some(desk) = ui.open_desk<Act>() else { return unavailable("no Wayland display") }
+    if !Layer.supported() { return unavailable("gtk4-layer-shell is not supported by this compositor") }
+    let app = build(launch(), move desk)
+    if shaula.var("SHAULA_DEBUG_OVERLAY_LATENCY") is .Some(_) {
+        std.sys.Stdio.eprintln("SHAULA_OVERLAY_READY_TS=${std.sys.Clock.wall().ns / 1_000_000}")
+    }
+    let done: Option<shaula.Outcome> = .None
+    while done is .None {
+        if !app.desk.busy() { app.refresh() }
+        let (act, hit) = app.desk.next()
+        done = app.take(act, hit)
+    }
+    if done is .Some(o) { say(o) }
+    0
+}
+
+priv fn launch() -> Launch needs { shaula.Sys } {
+    let ratio = numbers(shaula.var("SHAULA_OVERLAY_ASPECT") ?? "", ":")
+    let start = numbers(shaula.var("SHAULA_OVERLAY_INITIAL_GEOMETRY") ?? "", ",")
+    Launch {
+        quick: shaula.var("SHAULA_OVERLAY_INTERACTION_MODE") != .Some("area")
+        ratio: if ratio.len() == 2 && ratio[0] > 0 && ratio[1] > 0 { .Some(Ratio { w: ratio[0], h: ratio[1] }) } else { .None }
+        background: shaula.var("SHAULA_OVERLAY_BACKGROUND_PATH") ?? ""
+        output: shaula.var("SHAULA_OVERLAY_OUTPUT_NAME") ?? ""
+        start: if start.len() == 4 && start[2] > 0 && start[3] > 0 { .Some(Region { x: start[0], y: start[1], w: start[2], h: start[3] }) } else { .None }
+        strict: shaula.var("SHAULA_OVERLAY_INITIAL_GEOMETRY_LEGACY") == .Some("1")
+    }
+}
+
+priv fn numbers(s: str, by: str) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for part in s.split(by) { out.push(shaula.int32(part) ?? { return [] }) }
+    out
+}
+
+/// The screen the overlay is on: the one asked for, the only one, or once the
+/// window is up, the one the compositor chose.
+priv fn screen(output: str, window: Option<ui.Obj>) -> Option<(ui.Obj, ui.Cells)> needs { ui.Gtk } {
+    let all = ui.screens()
+    for (m, name, cells) in all { if all.len() == 1 || (!output.is_empty() && name == output) { return .Some((m, cells)) } }
+    let .Some(w) = window else { return .None }
+    let surface = ui.Gtk.surface(w)
+    if surface.at == 0 { return .None }
+    let m = ui.Gtk.monitor_at(ui.Gtk.display(), surface)
+    if m.at == 0 { .None } else { .Some((m, ui.monitor_cells(m))) }
+}
+
+priv fn build(move l: Launch, move desk: ui.Desk<Act>) -> App needs { std.sys.Fs, ui.Gtk, Layer, std.Unsafe } {
+    ui.style(CSS)
+    let w = ui.Gtk.window().class("shaula-overlay-window")
+    ui.Gtk.window_title(w, ui.z("shaula-overlay"))
+    ui.Gtk.window_decorated(w, false)
+    ui.Gtk.window_resizable(w, false)
+    Layer.init(w)
+    Layer.space(w, ui.z("shaula-overlay"))
+    Layer.layer(w, 3)
+    let size = Spot { x: 1920, y: 1080 }
+    if screen(l.output, .None) is .Some((m, c)) {
+        Layer.screen(w, m)
+        size = Spot { x: most(1, c.w), y: most(1, c.h) }
+    }
+    Layer.keyboard(w, 1)
+    for edge in 0u32..4 { Layer.anchor(w, edge, true) }
+    Layer.exclusive(w, -1)
+    ui.Gtk.window_size(w, size.x, size.y)
+
+    let canvas = ui.Gtk.picture().class("shaula-overlay-area").wide()
+    ui.Gtk.vexpand(canvas, true)
+    ui.Gtk.picture_fit(canvas, 0)
+    ui.Gtk.focusable(canvas, true)
+    let layers = ui.Gtk.overlay()
+    ui.Gtk.overlay_child(layers, canvas)
+    ui.Gtk.window_child(w, layers)
+
+    let pick = Selection { bounds: size }
+    pick.set_ratio(l.ratio, true)
+    if l.start is .Some(r) {
+        let inside = r.x >= 0 && r.y >= 0 && r.x + r.w <= size.x && r.y + r.h <= size.y
+        if inside || !l.strict { pick.set(r, true) }
+    }
+    if !l.quick && pick.at is .None { pick.set(middle(size), false) }
+
+    let bar: Option<Bar> = if l.quick { .None } else { .Some(toolbar(mut desk, layers)) }
+    let _ = desk.drags(canvas, .Drag)
+    desk.moves(canvas, .Move)
+    desk.keys(w, .Key)
+    desk.claim([ui.any(k) for k in KEYS])
+    desk.close(w, .Cancel)
+    desk.watch(canvas, .Size)
+    let app = App {
+        background: background(l.background, size)
+        launch: move l
+        desk: move desk
+        window: w
+        canvas
+        bar: move bar
+        bar_at: Spot { x: PAD, y: PAD }
+        pick: move pick
+        cursor: .Default
+    }
+    app.mark_ratio()
+    app.place_bar()
+    app.refresh()
+    ui.Gtk.window_present(w)
+    let _ = ui.Gtk.focus(canvas)
+    app
+}
+
+/// The frozen frame, scaled by cairo only if it does not match the screen.
+priv fn background(path: str, size: Spot) -> Option<ui.Image> needs { std.sys.Fs, ui.Gtk } {
+    if path.is_empty() { return .None }
+    let data = std.sys.Fs.read(path) ?? { return .None }
+    let p = shaula.read_picture(data.view_of()) ?? { return .None }
+    if p.channels < 3 { return .None }
+    let i = ui.image(p.w, p.h, p.channels, p.data.view_of())
+    ui.Gtk.image_scale(i, p.w.to_f64() / size.x.to_f64(), p.h.to_f64() / size.y.to_f64())
+    .Some(i)
+}
+
+priv fn toolbar(mut d: ui.Desk<Act>, layers: ui.Obj) -> Bar needs { ui.Gtk } {
+    let ratio = d.click(ui.button("Free ▾").class("flat").class("shaula-aspect-btn"), .Ratios)
+    let menu = ui.Gtk.popover().class("shaula-overlay-aspect-popover")
+    ui.Gtk.parent(menu, ratio)
+    let list = ui.column(0)
+    let rows: Vec<ui.Obj> = []
+    for i in 0u64..9 {
+        let (name, _, _) = RATIOS[i]
+        let row = d.click(ui.button(name).class("flat").class("aspect-row"), .Ratio(i))
+        rows.push(row)
+        let _ = list.with(row)
+    }
+    ui.Gtk.popover_child(menu, list)
+    let discard = d.click(ui.button("Discard").class("shaula-cancel-btn"), .Cancel)
+    let capture = d.click(ui.button("Capture").class("shaula-capture-btn"), .Confirm)
+    let box = ui.row(4).class("shaula-overlay-toolbar").with(discard).with(ratio).with(capture).at(.Start, .Start)
+    ui.Gtk.overlay_add(layers, box)
+    Bar { box, ratio, menu, rows }
+}
+
+const ESCAPE: u32 = 0xff1b
+const RETURN: u32 = 0xff0d
+const KP_ENTER: u32 = 0xff8d
+const BACKSPACE: u32 = 0xff08
+const LEFT: u32 = 0xff51
+const UP: u32 = 0xff52
+const RIGHT: u32 = 0xff53
+const DOWN: u32 = 0xff54
+
+/// Everything `App.key` acts on, so no button or menu takes it first.
+const KEYS: [u32; 15] = [ESCAPE, RETURN, KP_ENTER, BACKSPACE, 0x6e, 0x4e, 0x71, 0x79, 0x59, LEFT, RIGHT, UP, DOWN, 0x63, 0x73]
+
+priv fn App.take(mut a: App, act: Act, hit: ui.Hit) -> Option<shaula.Outcome> needs { ui.Gtk } {
+    let x = hit.x.to_i32()
+    let y = hit.y.to_i32()
+    match act {
+        .Drag => match hit.kind {
+            .Begin => a.pick.begin(Spot { x, y }, false)
+            .Update => a.pick.pull(x, y)
+            _ => { if a.pick.drop(x, y) && a.launch.quick { return a.chosen(.Capture) } }
+        }
+        .Move => {
+            if hit.kind is .Leave { a.pick.leave() } else { let _ = a.pick.track(Spot { x, y }) }
+        }
+        .Size => a.pick.resize(Spot { x: a.desk.w, y: a.desk.h })
+        .Key => { if hit.kind is .KeyDown { return a.key(hit.n, hit.mods) } }
+        .Confirm => { return a.chosen(.Capture) }
+        .Cancel => { return .Some(a.cancelled()) }
+        .Ratios => { if a.bar is .Some(b) { ui.Gtk.popup(b.menu) } }
+        .Ratio(i) => {
+            let (_, w, h) = RATIOS[i]
+            a.pick.set_ratio(if i == 0 { .None } else { .Some(Ratio { w, h }) }, false)
+            a.mark_ratio()
+            let _ = a.close_menu()
+        }
+    }
+    a.place_bar()
+    .None
+}
+
+priv fn App.mark_ratio(a: App) needs { ui.Gtk } {
+    let .Some(b) = a.bar else { return }
+    for i in 0u64..9 {
+        let (_, w, h) = RATIOS[i]
+        b.rows[i].mark("selected", a.pick.ratio == (if i == 0 { .None } else { .Some(Ratio { w, h }) }))
+    }
+}
+
+priv fn App.close_menu(a: App) -> bool needs { ui.Gtk } {
+    if a.bar is .Some(b) && b.menu.is_shown() {
+        ui.Gtk.popdown(b.menu)
+        return true
+    }
+    false
+}
+
+priv fn App.key(mut a: App, key: u32, mods: u32) -> Option<shaula.Outcome> needs { ui.Gtk } {
+    if mods & ui.CTRL != 0 {
+        if key == 0x63 || key == 0x43 { return a.chosen(.Copy) }
+        if key == 0x73 || key == 0x53 { return a.chosen(.Save) }
+    }
+    let step = if mods & ui.SHIFT != 0 { 10 } else { 1 }
+    match key {
+        ESCAPE => { if !a.close_menu() { return .Some(a.cancelled()) } }
+        BACKSPACE | 0x6e | 0x4e | 0x71 => { return .Some(a.cancelled()) }
+        RETURN | KP_ENTER | 0x79 | 0x59 => { return a.chosen(.Capture) }
+        LEFT => a.pick.nudge(-step, 0)
+        RIGHT => a.pick.nudge(step, 0)
+        UP => a.pick.nudge(0, -step)
+        DOWN => a.pick.nudge(0, step)
+        _ => {}
+    }
+    a.place_bar()
+    .None
+}
+
+/// Selection happens in the window's coordinates; grim wants the whole
+/// layout's. The offset is known for certain only once the window is up.
+priv fn App.outside(a: App, r: Region) -> shaula.Area needs { ui.Gtk } {
+    let (x, y) = match screen(a.launch.output, .Some(a.window)) {
+        .Some((_, c)) => (c.x, c.y)
+        .None => (0i32, 0i32)
+    }
+    shaula.Area { x: r.x + x, y: r.y + y, w: r.w.to_u32(), h: r.h.to_u32() }
+}
+
+priv fn App.chosen(a: App, action: shaula.Action) -> Option<shaula.Outcome> needs { ui.Gtk } {
+    let .Some(r) = a.pick.at else { return .None }
+    let b = a.pick.bounds
+    .Some(.Picked(shaula.Picked {
+        action
+        at: a.outside(r)
+        local: shaula.Area { x: r.x, y: r.y, w: r.w.to_u32(), h: r.h.to_u32() }
+        surface: a.outside(Region { x: 0, y: 0, w: b.x, h: b.y })
+        output: if a.launch.output.is_empty() { .None } else { .Some(a.launch.output.clone()) }
+        aspect: ratio_text(a.pick.ratio)
+    }))
+}
+
+priv fn App.cancelled(a: App) -> shaula.Outcome needs { ui.Gtk } {
+    match a.pick.at {
+        .Some(r) => .Cancelled(.Some(a.outside(r)))
+        .None => .Cancelled(.None)
+    }
+}
+
+priv fn ratio_text(r: Option<Ratio>) -> str {
+    match r {
+        .Some(r) => "${r.w}:${r.h}"
+        .None => "Free"
+    }
+}
+
+/// Small moves of the region leave the toolbar still, so it does not shake.
+priv fn App.place_bar(mut a: App) needs { ui.Gtk } {
+    let .Some(b) = a.bar else { return }
+    let .Some(r) = a.pick.at else { return }
+    let to = toolbar_spot(r, a.pick.bounds)
+    if (to.x - a.bar_at.x).abs() > 6 || (to.y - a.bar_at.y).abs() > 6 { a.bar_at = to }
+    ui.Gtk.margin_start(b.box, a.bar_at.x)
+    ui.Gtk.margin_top(b.box, a.bar_at.y)
+    ui.Gtk.button_label(b.ratio, ui.z("${ratio_text(a.pick.ratio)} ▾"))
+}

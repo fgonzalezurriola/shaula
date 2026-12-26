@@ -14,9 +14,7 @@ depends=(
   'gtk4'
   'gtk4-layer-shell'
   'hicolor-icon-theme'
-  'json-glib'
   'pango'
-  'wayland'
   'wl-clipboard'
   'xdg-desktop-portal'
 )

@@ -1,0 +1,197 @@
+namespace shaula.cli
+
+const HELP: str = r##"Shaula: capture, annotate, save, and copy screenshots on Wayland
+
+Usage: shaula [command] [options]
+
+AI agents: run `shaula --skills` for safe non-interactive recipes and
+`shaula settings --json` for machine-readable discovery.
+
+Graphical:
+  shaula                      Open the capture menu
+  launch | menu | run         Open the capture menu
+  settings                    Open Settings (--json prints agent discovery)
+  preview <file> --json       Open an image in Preview
+  setup                       Configure shortcuts and desktop integrations
+
+Capture:
+  shaula capture <mode> --json [flags]
+
+  Modes:
+    quick, area               Select a region, or pass --geometry
+    fullscreen, focused       Focused output, or pass --output-name
+    all-screens               Every output in one image
+    previous-area             Repeat the last selected region
+
+  Flags:
+    --json                    Required; print the result as JSON
+    --headless                For scripts and agents: no picker, Preview, copy,
+                              save, notification, or history entry
+    --output <path>           Write the PNG to this path
+    --output-name <name>      Capture this output (fullscreen, focused)
+    --geometry "X,Y WxH"      Capture this region without a picker (area, quick)
+    --copy, --no-copy         Copy the image to the clipboard, or do not
+    --save, --no-save         Save to the screenshots folder, or do not
+    --preview, --no-preview   Open Preview and wait for it, or do not
+    --no-notify               Do not show saved, copied, or error notifications
+    --dry-run                 Report the region only (area, quick, previous-area)
+
+  Defaults for copy, save, and preview come from the user's config.
+  --headless accepts --copy and --save, rejects --preview, and needs --geometry
+  for area and quick.
+  --headless, --output-name, and --geometry need the native grim backend.
+
+Discovery and utilities:
+  preflight --json            Check that this session can capture
+  capabilities list --json    List supported modes and the active backend
+  explore --json [--brief]    Describe outputs and windows; captures no pixels
+  doctor --json               Report runtime health
+  config show --json          Show the resolved configuration
+  shortcuts status --json     Show global shortcut state
+  history list --json         List recent captures
+  history show --id <latest|N> --json
+                              Show one entry; 1 is the newest
+  clipboard copy-image --input <png> --json
+  clipboard copy-text --text <text> --json
+  clipboard import-image --output <png> --json
+                              Save the clipboard image as a PNG
+  directory screenshots [--open] [--json]
+  errors list --json          List error codes and exit codes
+  notify test [--kind copied|saved|error]
+
+Other:
+  --help, -h, help            Show this help
+  --version, -V, version      Show the version
+  --skills, skills            Print an installable SKILL.md for AI agents
+"##
+
+/// Public agent contract: this must stay a valid SKILL.md, so it can be sent
+/// straight into a skills folder. Every recipe is non-interactive and follows
+/// the flags in `capture.blood`.
+const SKILL: str = r##"---
+name: shaula
+description: Take and locate screenshots on Linux Wayland with the shaula CLI. Use when you need to see the screen, capture a monitor or a screen region, list outputs and windows, or put an image or text on the clipboard.
+---
+
+# Shaula
+
+Shaula captures Wayland screenshots and reports results as JSON on stdout.
+
+## Capture safely
+
+Always pass `--headless`. It never opens a picker or Preview, shows no
+notification, and leaves the clipboard, screenshots folder, capture history,
+and recent-captures cache alone.
+
+```bash
+out="$(mktemp -d)/screen.png"
+shaula capture fullscreen --json --headless --output "$out"
+```
+
+Check `.ok`, then read the PNG at `.result.path`. An existing file at
+`--output` is overwritten. Add `--copy` or `--save` only when the user asks.
+
+## Discover first
+
+These commands are read-only and capture no pixels:
+
+```bash
+shaula preflight --json                        # can this session capture?
+shaula capabilities list --json                # .result.backend, .result.capture
+shaula explore --json --brief                  # focused output, no window titles
+shaula explore --json | jq '.result.outputs'   # output names and geometry
+shaula explore --json                          # on Niri, also windows
+```
+
+Shaula finds the user's Wayland session even when your shell lacks
+`WAYLAND_DISPLAY`. If it still returns `ERR_UNSUPPORTED_COMPOSITOR`, the user
+has several sessions or none: ask which `wayland-N` to use and set it.
+
+## Choose a target
+
+Add `--json --headless --output "$out"` to each command:
+
+| Target | Command |
+| --- | --- |
+| Focused output | `shaula capture fullscreen` |
+| One monitor | `shaula capture fullscreen --output-name <OUTPUT>` |
+| One region | `shaula capture area --geometry "X,Y WxH"` |
+| All outputs | `shaula capture all-screens` |
+
+- `<OUTPUT>` is a `.result.outputs[].name` value, such as `eDP-1`.
+- `--geometry` uses global logical coordinates: add the output's `geometry.x`
+  and `geometry.y` to positions within it. Example: `--geometry "1920,0 800x600"`.
+- On scaled outputs the PNG can have more pixels than `WxH`.
+
+Example:
+
+```bash
+shaula capture area --geometry "0,0 800x600" --json --headless --output "$out"
+```
+
+## Avoid interactive commands
+
+- With `--headless`, `capture area` and `capture quick` return `ERR_CLI_USAGE`
+  without `--geometry`, and so does any capture with `--preview`.
+- To let the user select a region, and only when they ask, replace `--headless`
+  with `--no-preview --no-copy --no-save --no-notify` and omit `--geometry`.
+- `shaula`, `launch`, `menu`, `run`, `preview`, `setup`, and `settings` without
+  `--json` open windows or prompts. Run them only when the user asks.
+- When `.result.backend` is `portal-screenshot` (GNOME, KDE), `--headless`,
+  `--geometry`, and `--output-name` fail with `ERR_CAPTURE_MODE_UNSUPPORTED`.
+  Tell the user that the desktop may ask for permission, then run
+  `capture fullscreen` or `all-screens` with those four `--no-*` flags.
+
+## Utilities
+
+```bash
+shaula history list --json
+shaula history show --id latest --json         # or an .entries[].id; 1 is newest
+shaula doctor --json
+shaula config show --json
+shaula errors list --json
+```
+
+These replace the user's clipboard, so run them only when asked:
+
+```bash
+shaula clipboard copy-image --input "$out" --json
+shaula clipboard copy-text --text "hello" --json
+```
+
+This reads the user's clipboard image into a PNG, so run it only when asked:
+
+```bash
+shaula clipboard import-image --output "$out" --json
+```
+
+## Read the JSON
+
+- `.ok`: `true` on success.
+- `.result.path`: the captured PNG.
+- `.error.code`: a stable `ERR_*` code. `.error.message` explains it.
+- `.error.retryable`: when `true`, retry once or twice at most. When `false`,
+  change the command or ask the user.
+- `.warnings`: non-fatal problems. The capture is still usable.
+  `focused_output_unavailable` means the PNG shows every output; pass
+  `--output-name` to capture one, except on the portal backend.
+- Exit code: `0` on success; `shaula errors list --json` maps the others.
+
+An unknown output name or a region outside every output can fail with
+`ERR_CAPTURE_BACKEND_UNAVAILABLE`. Check `explore` before retrying.
+
+## Respect privacy
+
+- Screenshots can show anything on screen. Capture the smallest useful target.
+- `explore` captures no pixels, but window titles can contain sensitive text.
+  Use `--brief` unless you need full window titles.
+- Shaula keeps screenshots on this machine. Without `--headless`, each capture
+  is listed in local history and copied to a small recent-captures cache, even
+  with `--no-save`.
+
+## Install this skill
+
+```bash
+mkdir -p ~/.agents/skills/shaula && shaula --skills > ~/.agents/skills/shaula/SKILL.md
+```
+"##

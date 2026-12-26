@@ -1,0 +1,148 @@
+namespace shaula
+
+/// What changing a managed block did.
+pub struct Block {
+    pub path: str
+    pub backup: Option<str> = .None
+    pub installed: bool = false
+    pub replaced: bool = false
+    pub changed: bool = false
+}
+
+/// The parts of the user's Niri configuration that belong to Shaula. Text
+/// outside their markers is never touched.
+@derive(Copy, Eq)
+pub enum Managed { PreviewRule, Keybinds }
+
+priv fn Managed.name(m: Managed) -> str {
+    match m {
+        .PreviewRule => "SHAULA PREVIEW WINDOW RULE"
+        .Keybinds => "SHAULA MANAGED KEYBINDS"
+    }
+}
+
+pub fn niri_path(override: str) -> Option<str> needs { std.sys.Env } {
+    if !override.is_empty() { return .Some(override.clone()) }
+    if std.sys.Env.var_non_empty("NIRI_CONFIG") is .Some(p) { return .Some(p.clone()) }
+    if config_dir() is .Some(dir) { .Some(std.path.join(dir, "niri/config.kdl")) } else { .None }
+}
+
+/// Where the block sits in `text`: `.None` when it is not there. Fails
+/// ERR_CONFIG_INVALID when its markers are repeated, unpaired or out of order.
+pub fn find_block(text: str, m: Managed) -> Option<(u64, u64)> fails { Refused } {
+    let begin = "// BEGIN ${m.name()}"
+    let end = "// END ${m.name()}"
+    let n = text.count(begin)
+    if n > 1 || text.count(end) != n { fail refused("ERR_CONFIG_INVALID", "invalid Niri configuration managed block") }
+    if n == 0 { return .None }
+    let from = text.find(begin) ?? 0
+    let to = text.find(end) ?? 0
+    if to < from { fail refused("ERR_CONFIG_INVALID", "invalid Niri configuration managed block") }
+    let stop = to + end.len()
+    if stop < text.len() && text.byte(stop) == '\n' { stop += 1 }
+    .Some((from, stop))
+}
+
+priv fn unwritable() -> Refused { refused("ERR_CONFIG_UNREADABLE", "Niri configuration path could not be resolved") }
+
+/// Puts `payload` in the block, creating it at the end of the file when it is
+/// not there yet.
+pub fn install_block(override: str, m: Managed, payload: str, dry: bool) -> Block needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Refused } {
+    let .Some(path) = niri_path(override) else { fail unwritable() }
+    let old = if exists(path) { std.sys.Fs.read_text(path) ?? { fail unwritable() } } else { "" }
+    let body = if payload.ends_with("\n") { payload.clone() } else { "$payload\n" }
+    let block = "// BEGIN ${m.name()}\n$body// END ${m.name()}\n"
+    let place = find_block(old, m)?
+    let text = match place {
+        .Some(at) => "${old[0..at.0]}$block${old[at.1..]}"
+        .None => if old.is_empty() || old.ends_with("\n") { "$old$block" } else { "$old\n$block" }
+    }
+    finish(Block { path: path.clone(), installed: true, replaced: place is .Some(_), changed: text != old }, text, dry)?
+}
+
+/// Takes the block out. A file without one is left as it is.
+pub fn remove_block(override: str, m: Managed, dry: bool) -> Block needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { Refused } {
+    let .Some(path) = niri_path(override) else { fail unwritable() }
+    let old = std.sys.Fs.read_text(path) ?? { fail unwritable() }
+    match find_block(old, m)? {
+        .Some(at) => finish(Block { path: path.clone(), replaced: true, changed: true }, "${old[0..at.0]}${old[at.1..]}", dry)?
+        .None => Block { path: path.clone() }
+    }
+}
+
+priv fn finish(move b: Block, text: str, dry: bool) -> Block needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
+    if b.changed && !dry {
+        b.backup = try { replace_file(b.path, text)? } catch { std.sys.IoError { .. } => fail unwritable() }
+    }
+    b
+}
+
+/// The window rule that opens Preview the way the configuration says.
+pub fn Config.niri_rule(c: Config) -> str {
+    let out = "window-rule {\n    match app-id=\"^dev\\\\.shaula\\\\.preview$$\"\n"
+    out.push(match c.window_mode {
+        "floating" => "    open-floating true\n"
+        "tiling" => "    open-floating false\n"
+        "maximized" => "    open-floating false\n    open-maximized true\n"
+        "maximized-to-edges" => "    open-floating false\n    open-maximized-to-edges true\n"
+        "fullscreen" => "    open-floating false\n    open-fullscreen true\n"
+        _ => ""
+    })
+    out.push("    open-focused ${c.focused}\n    default-column-width { fixed ${c.width}; }\n")
+    out.push("    default-window-height { fixed ${c.height}; }\n    default-column-display \"${c.column_display}\"\n")
+    if c.window_mode == "floating" && c.x is .Some(x) && c.y is .Some(y) {
+        out.push("    default-floating-position x=$x y=$y relative-to=\"${c.relative_to}\"\n")
+    }
+    out.push("}\n")
+    out
+}
+
+/// The four capture bindings, with the triggers in the order quick, area,
+/// fullscreen, all screens. They run `shaula` even when Settings writes them.
+pub fn niri_keybinds(triggers: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let me = helper("SHAULA_BIN", "shaula")
+    let titles = ["Quick Capture", "Capture Area", "Capture Fullscreen", "Capture All Screens"]
+    let modes = ["quick", "area", "fullscreen", "all-screens"]
+    let out: Vec<str> = []
+    for i in 0..4 {
+        out.push("    ${triggers[i]} repeat=false hotkey-overlay-title=\"Shaula: ${titles[i]}\" {\n        spawn \"$me\" \"capture\" \"${modes[i]}\" \"--json\";\n    }\n")
+    }
+    "binds {\n${std.text.join(out, "\n")}}\n"
+}
+
+/// The lines outside Shaula's block that already bind one of `triggers`.
+pub fn niri_conflicts(text: str, triggers: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let ours = false
+    let n: u64 = 0
+    for raw in text.split("\n") {
+        n += 1
+        let line = raw.trim()
+        if line.contains("// BEGIN ${Managed.Keybinds.name()}") { ours = true }
+        if line.contains("// END ${Managed.Keybinds.name()}") { ours = false }
+        if ours || line.starts_with("//") { continue }
+        let end = line.find_byte_from(0, { b => b == ' ' || b == '\t' || b == '{' }) ?? line.len()
+        let bound = line[0..end]
+        if triggers.any({ t => std.text.eq_ignore_ascii_case(t, bound) }) { out.push("line $n: $line") }
+    }
+    out
+}
+
+/// Makes a running Niri read its configuration again. False leaves the change
+/// for the next start, so callers tell the user how to reload.
+pub fn niri_reload(path: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    succeeds(["niri", "validate", "-c", path.clone()]) && succeeds(["niri", "msg", "action", "load-config-file"])
+}
+
+test "a block is replaced in place and removed whole" {
+    let old = "a\n// BEGIN SHAULA MANAGED KEYBINDS\nx\n// END SHAULA MANAGED KEYBINDS\nb\n"
+    let .Some(at) = find_block(old, .Keybinds)? else { fail refused("", "") }
+    assert old[0..at.0] == "a\n" && old[at.1..] == "b\n"
+    assert find_block(old, .PreviewRule)? is .None
+    assert (try find_block("// END SHAULA MANAGED KEYBINDS\n// BEGIN SHAULA MANAGED KEYBINDS\n", .Keybinds)) is .Err(_)
+}
+
+test "conflicts skip comments and Shaula's own block" {
+    let text = "binds {\n  // Mod+A x\n  mod+a { spawn \"x\"; }\n// BEGIN SHAULA MANAGED KEYBINDS\nMod+A {}\n// END SHAULA MANAGED KEYBINDS\n}"
+    assert niri_conflicts(text, ["Mod+A"]) == ["line 3: mod+a { spawn \"x\"; }"]
+}

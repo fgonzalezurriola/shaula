@@ -1,0 +1,83 @@
+namespace shaula.screenshot
+
+/// `shaula-portal-screenshot --backend portal-screenshot --mode M --output P`:
+/// one screenshot through the desktop portal. The exit status is the whole
+/// answer, and `shaula capture` maps it: 0 done, 2 wrong usage, 23
+/// ERR_IPC_TIMEOUT, 30 ERR_CAPTURE_BACKEND_UNAVAILABLE, 33
+/// ERR_SELECTION_CANCELLED, 99 ERR_UNKNOWN_UNMAPPED.
+pub fn main() -> u8 needs { shaula.Sys, std.sys.Stdio } {
+    let backend = ""
+    let mode = ""
+    let output = ""
+    let args = std.os.args()
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        match args[i] {
+            "--backend" => { backend = args[i + 1].clone() }
+            "--mode" => { mode = args[i + 1].clone() }
+            "--output" => { output = args[i + 1].clone() }
+            // The portal cannot capture a given region.
+            "--geometry" => ()
+            _ => { backend = "" ; break }
+        }
+        i += 2
+    }
+    let picks = mode == "area" || mode == "quick"
+    let known = picks || mode == "fullscreen" || mode == "focused" || mode == "all-screens" || mode == "all_screens"
+    if i != args.len() || backend != "portal-screenshot" || !known || output.is_empty() {
+        std.sys.Stdio.eprintln("usage: shaula-portal-screenshot --backend portal-screenshot --mode <mode> --output <path>")
+        return 2
+    }
+    let .Ok(bus) = (try shaula.Bus.open(5_000_000_000)) else {
+        std.sys.Stdio.eprintln("portal session bus unavailable")
+        return 30
+    }
+    let code = try { capture(mut bus, picks, output)? } catch {
+        shaula.BusError { message, .. } => {
+            std.sys.Stdio.eprintln("portal screenshot request failed: $message")
+            30
+        }
+    }
+    bus.close()
+    code
+}
+
+const SCREENSHOT: str = "org.freedesktop.portal.Screenshot"
+
+fn capture(mut bus: shaula.Bus, picks: bool, output: str) -> u8 needs { shaula.Sys } fails { shaula.BusError } {
+    bus.introduce()
+    let options: Vec<(str, shaula.Val)> = [("modal", .Bool(true))]
+    if picks { options.push(("interactive", .Bool(true))) }
+    let offered: u32 = match (try bus.property(shaula.PORTAL, shaula.PORTAL_PATH, SCREENSHOT, "AvailableTargets", 2_000_000_000)) {
+        .Ok(v) => v.count() ?? 0
+        .Err(_) => 0
+    }
+    let target: u32 = if picks { 4 } else { 1 }
+    if offered & target != 0 { options.push(("target", .U32(target))) }
+    let path = bus.request(SCREENSHOT, "Screenshot", [.Str("")], options)?
+    let end = std.sys.Clock.now() + shaula.patience("SHAULA_PORTAL_TIMEOUT_MS")
+    loop {
+        let now = std.sys.Clock.now()
+        let got: Option<shaula.Message> = if now < end { bus.next(end - now)? } else { .None }
+        let .Some(m) = got else {
+            bus.withdraw(path)
+            return 23
+        }
+        let .Some((status, results)) = m.response(path) else { continue }
+        if status == 1 { return 33 }
+        let uri: Option<str> = if status == 0 && results.under("uri") is .Some(v) { v.text() } else { .None }
+        return if uri is .Some(u) && take(u, output) { 0 } else { 99 }
+    }
+}
+
+/// Moves the desktop's file to `output`. Desktops leave it in the user's
+/// Pictures only to hand it over; Shaula decides what is kept.
+fn take(uri: str, output: str) -> bool needs { shaula.Sys } {
+    let from = shaula.percent_decoded(uri.strip_prefix("file://") ?? { return false })
+    let to = shaula.absolute(output)
+    if (try shaula.make_dirs(shaula.parent(to), 0o755)) is .Err(_) { return false }
+    let data = std.sys.Fs.read(from) ?? { return false }
+    if (try shaula.put_file(to, data)) is .Err(_) { return false }
+    if from != to { let _ = try std.sys.Fs.remove(from) }
+    true
+}

@@ -1,0 +1,243 @@
+namespace shaula.preview
+
+@derive(Copy, Eq)
+enum Tool { Select, Hand, Crop, Eraser, Arrow, Line, Text, Measure, Frame, Marker, Pen, Light }
+
+/// The style a tool draws with.
+fn Tool.kind(t: Tool) -> Option<Kind> {
+    match t {
+        .Arrow | .Line => .Some(.Arrow)
+        .Text => .Some(.Words)
+        .Measure => .Some(.Ruler)
+        .Frame => .Some(.Frame)
+        .Marker => .Some(.Marker)
+        .Pen => .Some(.Pen)
+        .Light => .Some(.Light)
+        .Eraser => .Some(.Eraser)
+        .Select | .Hand | .Crop => .None
+    }
+}
+
+/// What the pointer is in the middle of, or the keyboard for `Write`.
+@derive(Copy, Eq)
+enum Job { Idle, Pan, Move, Resize, Region, Crop, Shape, Stroke, Rub, Write }
+
+/// A drag under way. `press` is where it began on screen; `from` and `to` are
+/// points of the image.
+struct Drag {
+    press: Spot = Spot { x: 0.0, y: 0.0 }
+    from: Spot = Spot { x: 0.0, y: 0.0 }
+    to: Spot = Spot { x: 0.0, y: 0.0 }
+    moved: bool = false
+    path: Vec<Spot> = []
+    /// What is being resized, how it was, and by which handle.
+    was: Option<Mark> = .None
+    grip: Grip = .From
+    /// What a click without a drag means: leave only this mark chosen, or
+    /// edit the chosen text.
+    lone: Option<u64> = .None
+    rewrite: bool = false
+}
+
+/// Text being typed. GTK's text view takes the keys, unseen, and the draft is
+/// drawn by the same code as the finished mark. `mark` is the one it replaces.
+struct Draft { view: ui.Obj, buffer: ui.Obj, at: Spot, mark: Option<u64>, text: str = "", caret: u64 = 0 }
+
+/// The eraser's trail and the marks it will take when it is lifted.
+struct Rubber { last: Spot = Spot { x: 0.0, y: 0.0 }, trail: Vec<Trace> = [], doomed: Vec<u64> = [], fading: Option<i64> = .None }
+
+@derive(Copy)
+struct Trace { at: Spot, when: i64 }
+
+/// The Measure tool's reading of what is under the pointer.
+struct Gauge { tolerance: i32 = 32, look: Look = .Around, outer: bool = false, found: Option<Found> = .None }
+
+/// What the JSON answer to the capture command says happened.
+struct Told { last: str = "close", copied: bool = false, saved: Option<str> = .None, is_saved: bool = false, notified: bool = false }
+
+enum Act {
+    Draw, Drag, Point, Wheel, Key, Size, Focus, Do(Do), Swatch
+    Back, Tint(Kind), Width(Kind), Faint(Kind), Choose(Kind, Choice)
+    Typed, Fade, Hush(u64), Keep(u64), SaveAs
+    Compose(Compose), Expand, Quit
+}
+
+struct App {
+    desk: ui.Desk<Act>
+    window: ui.Obj
+    layers: ui.Obj
+    canvas: ui.Obj
+    bar: Bar
+    actions: Vec<(Do, ui.Obj)>
+    actions_box: ui.Obj
+    panels: Vec<Panel>
+    /// The icons not drawn yet, and the folder with their files.
+    faces: Vec<Blank>
+    icons: str
+    said: ui.Obj
+    page: Page
+    view: View = View {}
+    tool: Tool = .Select
+    /// What the space bar and a second press of the eraser go back to.
+    before_space: Option<Tool> = .None
+    space_down: bool = false
+    before_eraser: Tool = .Select
+    job: Job = .Idle
+    drag: Drag = Drag {}
+    draft: Option<Draft> = .None
+    rubber: Rubber = Rubber {}
+    gauge: Gauge = Gauge {}
+    pointer: Option<Spot> = .None
+    /// The colour under the pointer, which stays when it leaves.
+    under: Option<Color> = .None
+    path: str
+    /// The file at `path` already holds edits, so it is no longer the original.
+    baked: bool = false
+    told: Told = Told {}
+    /// Counts messages and style changes, so a timer knows if it is stale.
+    says: u64 = 0
+    keeps: u64 = 0
+    composer: Composer = Composer {}
+    room: Room = Room {}
+    dark: bool = true
+    shown: Shown = Shown {}
+    scaled: Option<Scaled> = .None
+    done: bool = false
+}
+
+/// The screenshot at the size it has on screen. Scaling it down is most of the
+/// work of a frame, so it is done once per zoom instead of once per frame.
+struct Scaled { photo: u64, zoom: f64, dx: f64, dy: f64, image: ui.Image }
+
+/// What the widgets show now, to touch only those that must change.
+struct Shown {
+    cursor: str = ""
+    focus: u64 = 99
+    undo: str = ""
+    redo: str = ""
+    color: Option<Color> = .None
+    size: Area = Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    percent: u64 = 0
+    style: Option<(Kind, Style)> = .None
+    /// Whether several marks are chosen, and whether an area is picked.
+    many: bool = true
+    area: bool = true
+}
+
+/// Handles one event. Everything the user sees follows later, in `refresh`.
+fn App.take(mut a: App, act: Act, hit: ui.Hit) needs { shaula.Sys, std.sys.Stdio, ui.Gtk, std.Unsafe } {
+    match act {
+        .Draw => match hit.kind {
+            .Begin => a.begin_drag(at(hit.x, hit.y))
+            .Update => a.follow(a.drag.press.by(hit.x, hit.y))
+            _ => a.end_drag(a.drag.press.by(hit.x, hit.y))
+        }
+        .Drag => match hit.kind {
+            .Begin => {
+                if a.draft is .Some(_) { a.finish_text() }
+                a.drag = Drag { press: at(hit.x, hit.y) }
+                a.begin_pan()
+            }
+            .Update => a.follow(a.drag.press.by(hit.x, hit.y))
+            _ => a.end_drag(a.drag.press.by(hit.x, hit.y))
+        }
+        .Point => a.point(if hit.kind == .Leave { .None } else { .Some(at(hit.x, hit.y)) })
+        .Wheel => a.wheel(hit.y < 0.0)
+        .Key => a.key(hit)
+        .Size | .Focus => {}
+        .Do(what) => {
+            ui.Gtk.popdown(a.bar.menu)
+            a.run(what)
+        }
+        .Swatch => a.run(.UseColor)
+        .Back => {
+            a.page.settle(true)
+            a.page.panel = .None
+            a.page.light = .None
+        }
+        .Tint(k) => {
+            let c = ui.Tint { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+            ui.Gtk.color_of(ui.Obj { at: hit.from }, mut c)
+            a.paint_with(k, Color { r: c.r.to_f64(), g: c.g.to_f64(), b: c.b.to_f64(), a: 1.0 })
+        }
+        .Width(k) => {
+            let (low, high) = k.widths()
+            let w = std.f64.clamp(ui.Gtk.range(ui.Obj { at: hit.from }), low, high)
+            // Sliders also report being set to what is chosen.
+            if (w - a.page.style(k).width).abs() > 0.0001 { a.restyle(k) { s => Style { width: w, ..s } } }
+        }
+        .Faint(k) => {
+            let o = std.f64.clamp(ui.Gtk.range(ui.Obj { at: hit.from }), k.faintest() ?? 0.0, 1.0)
+            if (o - a.page.style(k).color.a).abs() > 0.0001 { a.restyle(k) { s => Style { color: s.color.alpha(o), ..s } } }
+        }
+        .Choose(k, c) => {
+            let now = a.page.style(k)
+            a.restyle(k) { s => c.of(s, now) }
+            // The click already flipped the button, maybe for nothing.
+            a.shown.style = .None
+        }
+        .Typed => a.read_draft()
+        .Fade => a.fade()
+        .Hush(n) => if n == a.says { a.said.show(false) }
+        .Keep(n) => if n == a.keeps { a.page.styles.save() }
+        .SaveAs => a.save_chosen(hit)
+        .Compose(what) => a.compose(what, hit)
+        .Expand => a.expand(hit)
+        .Quit => a.done = true
+    }
+}
+
+/// Changes how the kind looks from now on, and what is chosen of it.
+fn App.restyle(mut a: App, k: Kind, change: Style -> Style) needs { ui.Gtk } {
+    let typing = a.draft is .Some(_)
+    if a.page.restyle(k, typing, { s => change(s) }) {
+        a.keeps += 1
+        a.desk.after(500, .Keep(a.keeps))
+    }
+}
+
+/// How strong a colour is belongs to its slider, not to the colour picked.
+fn App.paint_with(mut a: App, k: Kind, c: Color) needs { ui.Gtk } { a.restyle(k) { s => Style { color: c.alpha(s.color.a), ..s } } }
+
+/// Tells the user something over the image for four seconds.
+fn App.tell(mut a: App, text: str, bad: bool) needs { ui.Gtk } {
+    ui.Gtk.label_text(a.said, ui.z(text))
+    a.said.mark("error", bad)
+    a.said.show(true)
+    a.says += 1
+    a.desk.after(4000, .Hush(a.says))
+}
+
+/// Gives up on whatever is under way, and puts back what it changed.
+fn App.cancel(mut a: App) needs { ui.Gtk } {
+    if a.job == .Move || a.job == .Resize { a.page.give_up() } else { a.page.settle(true) }
+    a.job = .Idle
+    a.drag = Drag {}
+    a.rubber = Rubber {}
+    a.page.area = .None
+    a.page.panel = .None
+    a.page.light = .None
+    if a.draft is .Some(d) { ui.Gtk.overlay_remove(a.layers, d.view) }
+    a.draft = .None
+}
+
+/// Makes everything on screen follow the state. Runs once the queue is empty,
+/// so a burst of motion is drawn once.
+fn App.refresh(mut a: App) needs { shaula.Sys, ui.Gtk, std.Unsafe } {
+    a.dark = is_dark()
+    a.view.w = a.desk.w.to_f64()
+    a.view.h = a.desk.h.to_f64()
+    a.view.settle(a.page.whole())
+    a.page.tidy()
+    a.sample()
+    let cursor = a.cursor()
+    if cursor != a.shown.cursor {
+        ui.Gtk.cursor(a.canvas, .Some(ui.z(cursor)))
+        a.shown.cursor = cursor
+    }
+    a.sync_bar()
+    a.sync_panels()
+    if !a.faces.is_empty() { a.draw_faces() }
+    a.claim_keys()
+    if a.desk.w > 0 { a.paint() }
+}

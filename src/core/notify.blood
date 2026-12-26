@@ -1,0 +1,90 @@
+namespace shaula
+
+/// One desktop notification, as `notify-send` takes it.
+pub struct Note {
+    pub summary: str
+    pub body: str
+    pub image: Option<str> = .None
+    pub ms: u32 = 2500
+    pub transient: bool = true
+    /// Offers "Show in folder"; the note then waits for the answer.
+    pub reveals: bool = false
+}
+
+/// `path` as a file URI. Only unreserved bytes and slashes stay as they are.
+pub fn file_uri(path: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out: Vec<u8> = []
+    out.push_str("file://")
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '/' || c == '-' || c == '_' || c == '.' || c == '~' { out.push(c); continue }
+        out.push('%')
+        out.push(hex.byte((c >> 4).to_u64()))
+        out.push(hex.byte((c & 15).to_u64()))
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn Note.argv(n: Note, as_icon: bool) -> Vec<str> {
+    let a: Vec<str> = ["notify-send", "--app-name=Shaula", "--urgency", "normal", "--expire-time", "${n.ms}"]
+    if n.transient { a.push("--transient") }
+    if n.image is .Some(path) {
+        a.push(if as_icon { "-i" } else { "--hint" })
+        a.push(if as_icon { path.clone() } else { "string:image-path:${file_uri(path)}" })
+    }
+    if n.reveals { a.push("--action=default=Show in folder") }
+    a.push(n.summary.clone())
+    a.push(n.body.clone())
+    a
+}
+
+/// Shows the note and returns what `notify-send` printed, which is the action
+/// the user chose. Servers that reject the image hint get it as an icon.
+pub fn Note.show(n: Note) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    if output_of(n.argv(false)) is .Some(out) { return .Some(out.trim()) }
+    if n.image is .None { return .None }
+    let out = output_of(n.argv(true)) ?? { return .None }
+    .Some(out.trim())
+}
+
+/// Shows a note without waiting, so it never delays or changes the answer of
+/// the command that sends it.
+pub fn note_aside(summary: str, body: str, error: bool) needs { std.sys.Env, std.sys.Process } {
+    let _ = launch([
+        "notify-send", "--app-name=Shaula"
+        if error { "--expire-time=5000" } else { "--expire-time=2500" }
+        if error { "--urgency=normal" } else { "--transient" }
+        summary.clone(), body.clone()
+    ], [])
+}
+
+/// Says a capture was saved and offers to show it. That waits for an answer,
+/// so another copy of the CLI, at `program`, does it on its own.
+pub fn note_saved(program: str, path: str, thumbnail: bool) -> bool needs { std.sys.Env, std.sys.Process } {
+    let argv: Vec<str> = [program.clone(), "notify", "__saved-action-listener", path.clone()]
+    if thumbnail { argv.push(path.clone()) }
+    launch(argv, [])
+}
+
+/// Selects the file in the file manager, or opens its folder.
+pub fn reveal(path: str) needs { Sys } {
+    let _ = select_in_manager(path) ?? succeeds(["xdg-open", parent(path)])
+}
+
+priv fn select_in_manager(path: str) -> bool needs { Sys } fails { BusError } {
+    let limit: u64 = 5_000_000_000
+    let bus = Bus.open(limit)?
+    let name = "org.freedesktop.FileManager1"
+    let got = try bus.call(name, "/org/freedesktop/FileManager1", name, "ShowItems", [strings([file_uri(path)]), Val.Str("")], limit)
+    (move bus).close()
+    match got {
+        .Ok(_) => true
+        .Err(e) => { fail e.clone() }
+    }
+}
+
+test "file URIs escape everything a URI reserves" {
+    assert file_uri("/a b/ñ.png") == "file:///a%20b/%C3%B1.png"
+}

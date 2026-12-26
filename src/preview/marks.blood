@@ -1,0 +1,299 @@
+namespace shaula.preview
+
+@derive(Copy, Eq)
+pub enum Dash { Solid, Dashed, Dotted }
+
+@derive(Copy, Eq)
+pub enum Side { Left, Center, Right }
+
+/// Something drawn over the screenshot that stays editable. `bounds` follows
+/// from the rest and holds the exact text metrics, so `fit` must run after
+/// every change to the others.
+struct Mark {
+    id: u64
+    chosen: bool = false
+    color: Color
+    width: f64
+    bounds: Area = Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    shape: Shape
+}
+
+enum Shape {
+    Arrow(Arrow)
+    Words(Words)
+    Ruler(Ruler)
+    Frame(Frame)
+    Pen(Vec<Spot>)
+    Marker(Vec<Spot>)
+    Paste(Paste)
+}
+
+/// An arrow, or a line when it has no head. `bend` is the control point of a
+/// quadratic curve.
+@derive(Copy)
+struct Arrow { from: Spot, to: Spot, bend: Option<Spot> = .None, dash: Dash, head: bool }
+
+struct Words { at: Spot, text: str, size: f64, side: Side, sketch: bool }
+
+/// A distance, or the size of what was found under the pointer when `w` is
+/// not zero.
+@derive(Copy)
+struct Ruler { from: Spot, to: Spot, w: i32 = 0, h: i32 = 0 }
+
+@derive(Copy)
+struct Frame { area: Area, dash: Dash, round: bool, filled: bool }
+
+/// An inserted image: `photo` names its pixels in the document's album.
+@derive(Copy)
+struct Paste { photo: u64, area: Area }
+
+const TEXT_MIN: f64 = 12.0
+const TEXT_MAX: f64 = 72.0
+
+/// Where the line comes from at its end, which is where the head points away.
+fn Arrow.aim(a: Arrow) -> Spot { a.bend ?? a.from }
+
+fn curve(a: Spot, c: Spot, b: Spot, t: f64) -> Spot { a.toward(c, t).toward(c.toward(b, t), t) }
+
+/// The line as straight pieces, ending at `end`.
+fn Arrow.line(a: Arrow, end: Spot) -> Vec<Spot> {
+    match a.bend {
+        .Some(c) => [curve(a.from, c, end, i.to_f64() / 24.0) for i in 0u64..=24]
+        .None => [a.from, end]
+    }
+}
+
+fn head_length(width: f64) -> f64 { std.f64.max(12.0, width * 4.5) }
+
+/// The head's outline from its tip, notched at the back.
+fn Arrow.barb(a: Arrow, width: f64) -> Vec<Spot> {
+    let len = head_length(width)
+    let aim = a.aim()
+    let angle = std.f64.atan2(a.to.y - aim.y, a.to.x - aim.x) + PI
+    let out: Vec<Spot> = [a.to]
+    let points: [(f64, f64); 3] = [(-0.42, 1.0), (0.0, 0.65), (0.42, 1.0)]
+    for (turn, share) in points {
+        out.push(a.to.by(std.f64.cos(angle + turn) * len * share, std.f64.sin(angle + turn) * len * share))
+    }
+    out
+}
+
+/// Where the line stops, so its round end stays under the head. Drawing and
+/// hit tests must agree on it.
+fn Arrow.neck(a: Arrow, width: f64) -> Spot {
+    if !a.head { return a.to }
+    let aim = a.aim()
+    let far = aim.to(a.to)
+    let short = head_length(width) * 0.55
+    if far < 0.001 { a.to } else if short >= far { aim } else { aim.toward(a.to, (far - short) / far) }
+}
+
+fn Arrow.area(a: Arrow, width: f64) -> Area {
+    let seen = between(a.from, a.to)
+    if a.bend is .Some(c) {
+        // A parabola turns back at most once along each axis.
+        for (from, mid, to) in [(a.from.x, c.x, a.to.x), (a.from.y, c.y, a.to.y)] {
+            let bow = from - 2.0 * mid + to
+            let t = if bow.abs() > 0.000001 { (from - mid) / bow } else { 0.0 }
+            if t > 0.0 && t < 1.0 {
+                let p = curve(a.from, c, a.to, t)
+                seen = seen.with(between(p, p))
+            }
+        }
+    }
+    if a.head { seen = seen.with(around(a.barb(width))) }
+    seen.grown(width / 2.0)
+}
+
+/// Settles `bounds` after a change.
+fn Mark.fit(mut m: Mark) needs { ui.Gtk } {
+    m.bounds = match m.shape {
+        .Arrow(a) => a.area(m.width).grown(6.0)
+        .Words(w) => w.area()
+        .Ruler(r) => between(r.from, r.to).grown(m.width + 18.0)
+        .Frame(f) => f.area.ordered().grown(m.width + 4.0)
+        .Pen(line) | .Marker(line) => around(line).grown(m.width / 2.0 + 6.0)
+        .Paste(p) => p.area
+    }
+}
+
+/// What the selection frame surrounds, tighter than `bounds`.
+fn Mark.outline(m: Mark) -> Area {
+    match m.shape {
+        .Arrow(a) => a.area(m.width)
+        .Frame(f) => f.area.ordered()
+        .Paste(p) => p.area
+        _ => m.bounds
+    }
+}
+
+fn Mark.move_by(mut m: Mark, dx: f64, dy: f64) {
+    m.shape = match m.shape {
+        .Arrow(a) => .Arrow(Arrow { from: a.from.by(dx, dy), to: a.to.by(dx, dy), bend: if a.bend is .Some(b) { .Some(b.by(dx, dy)) } else { .None }, ..a })
+        .Words(w) => .Words(Words { at: w.at.by(dx, dy), text: w.text.clone(), ..w })
+        .Ruler(r) => .Ruler(Ruler { from: r.from.by(dx, dy), to: r.to.by(dx, dy), ..r })
+        .Frame(f) => .Frame(Frame { area: f.area.by(dx, dy), ..f })
+        .Pen(line) => .Pen([p.by(dx, dy) for p in line])
+        .Marker(line) => .Marker([p.by(dx, dy) for p in line])
+        .Paste(p) => .Paste(Paste { area: p.area.by(dx, dy), ..p })
+    }
+    m.bounds = m.bounds.by(dx, dy)
+}
+
+/// A corner being dragged while the one across from it stays put.
+@derive(Copy)
+struct Pull { fixed: Spot, held: Spot, limits: Area }
+
+/// How much bigger the pointer asks for, along the line between the corners,
+/// and the most that stays within the limits.
+fn Pull.scale(p: Pull, pointer: Spot) -> (f64, f64) {
+    let dx = p.held.x - p.fixed.x
+    let dy = p.held.y - p.fixed.y
+    let len = dx * dx + dy * dy
+    if len <= 0.000001 { return (1.0, 1.0) }
+    let most = std.f64.min(room(p.fixed.x, dx, p.limits.x, p.limits.right()), room(p.fixed.y, dy, p.limits.y, p.limits.bottom()))
+    (((pointer.x - p.fixed.x) * dx + (pointer.y - p.fixed.y) * dy) / len, most)
+}
+
+priv fn room(fixed: f64, delta: f64, low: f64, high: f64) -> f64 {
+    if delta.abs() <= 0.000001 { FAR } else { ((if delta > 0.0 { high } else { low }) - fixed) / delta }
+}
+
+/// Bounds that settle on `low` when the range is empty.
+priv fn within(x: f64, low: f64, high: f64) -> f64 { std.f64.min(std.f64.max(x, std.f64.min(std.f64.max(low, 0.000001), high)), high) }
+
+/// Resizes an image from how it was when the drag began, keeping its shape.
+fn Pull.image(p: Pull, start: Area, pointer: Spot, least: f64) -> Area {
+    let (want, most) = p.scale(pointer)
+    if most <= 0.0 { return start }
+    let by = within(want, std.f64.max(least / start.w, least / start.h), most)
+    between(p.fixed, p.fixed.toward(p.held, by)).cut(p.limits)
+}
+
+/// Resizes text by its font size. Glyph widths do not grow evenly, so what
+/// still fits the limits is found by trying.
+fn Pull.words(p: Pull, start: Words, pointer: Spot) -> Words needs { ui.Gtk } {
+    let (want, room) = p.scale(pointer)
+    let most = std.f64.min(TEXT_MAX / start.size, room)
+    if most <= 0.0 { return start.clone() }
+    let low = within(TEXT_MIN / start.size, 0.0, most)
+    let high = within(want, low, most)
+    let got = p.words_at(start, high)
+    if p.holds(got) || !p.holds(p.words_at(start, low)) { return got }
+    for _ in 0..24 {
+        let mid = (low + high) / 2.0
+        if p.holds(p.words_at(start, mid)) { low = mid } else { high = mid }
+    }
+    p.words_at(start, low)
+}
+
+priv fn Pull.holds(p: Pull, w: Words) -> bool needs { ui.Gtk } {
+    let a = w.area()
+    let limits = p.limits.grown(0.01)
+    limits.has(at(a.x, a.y)) && limits.has(at(a.right(), a.bottom()))
+}
+
+priv fn Pull.words_at(p: Pull, start: Words, scale: f64) -> Words needs { ui.Gtk } {
+    let w = Words { size: std.f64.clamp(start.size * scale, TEXT_MIN, TEXT_MAX), text: start.text.clone(), ..start }
+    let a = w.area()
+    let x = if p.fixed.x > p.held.x { a.right() } else { a.x }
+    let y = if p.fixed.y > p.held.y { a.bottom() } else { a.y }
+    w.at = w.at.by(p.fixed.x - x, p.fixed.y - y)
+    w
+}
+
+/// Why a point counts as on a mark, weakest first.
+@derive(Copy, Eq)
+enum Touch { Nothing, Label, Fill, Line }
+
+fn Touch.rank(t: Touch) -> u64 {
+    match t {
+        .Nothing => 0
+        .Label => 1
+        .Fill => 2
+        .Line => 3
+    }
+}
+
+/// An empty rectangle is only touched at its edge, so what is behind it can
+/// still be picked.
+fn Mark.touch(m: Mark, p: Spot, slack: f64) -> Touch {
+    let near = std.f64.max(slack, m.width / 2.0 + 3.0)
+    let on = match m.shape {
+        .Arrow(a) => m.bounds.grown(near).has(p) && (chain_apart(a.line(a.to), false, p, p) <= near || p.to(a.to) <= std.f64.max(near, m.width * 2.5))
+        .Ruler(r) => p.off(r.from, r.to) <= slack
+        .Pen(line) | .Marker(line) => chain_apart(line, false, p, p) <= near
+        .Frame(f) => {
+            let a = f.area.ordered()
+            if chain_apart(a.corners(), true, p, p) > near && f.filled && a.has(p) { return .Fill }
+            chain_apart(a.corners(), true, p, p) <= near
+        }
+        // Slack around text would steal clicks meant for the next label.
+        .Words(_) => { return if m.bounds.has(p) { .Label } else { .Nothing } }
+        .Paste(i) => { return if i.area.has(p) { .Fill } else { .Nothing } }
+    }
+    if on { .Line } else { .Nothing }
+}
+
+/// The mark a click means: the best kind of touch, and the topmost of those.
+fn touched(marks: [Mark], p: Spot, slack: f64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let rank: u64 = 0
+    for i in 0..marks.len() {
+        let r = marks[i].touch(p, slack).rank()
+        if r > 0 && r >= rank {
+            rank = r
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+/// Whether any painted part of the mark is inside a selection rectangle.
+fn Mark.meets(m: Mark, a: Area) -> bool {
+    let near = std.f64.max(1.0, m.width / 2.0)
+    match m.shape {
+        .Arrow(r) => chain_to(r.line(r.neck(m.width)), false, a) <= near || (r.head && chain_to(r.barb(m.width), true, a) <= 0.0)
+        .Ruler(r) => chain_to([r.from, r.to], false, a) <= near
+        .Frame(f) => {
+            let own = f.area.ordered()
+            // Only the edge counts, so a selection drawn within it misses.
+            (f.filled && own.meets(a)) || edge_to(own, a) <= near
+        }
+        .Pen(line) | .Marker(line) => chain_to(line, false, a) <= near
+        .Words(_) => m.bounds.meets(a)
+        .Paste(p) => p.area.meets(a)
+    }
+}
+
+priv fn edge_to(own: Area, a: Area) -> f64 {
+    let c = own.corners()
+    let best = FAR
+    for i in 0u64..4 { best = std.f64.min(best, chain_to([c[i], c[(i + 1) % 4]], false, a)) }
+    best
+}
+
+/// Whether an eraser of this radius touched the mark on its way.
+fn Mark.wiped(m: Mark, a: Spot, b: Spot, radius: f64) -> bool {
+    let near = m.width / 2.0 + radius
+    match m.shape {
+        .Arrow(r) => chain_apart(r.line(r.neck(m.width)), false, a, b) <= near || (r.head && line_to(r.barb(m.width), a, b) <= radius)
+        .Ruler(r) => apart(r.from, r.to, a, b) <= near
+        .Frame(f) => {
+            let own = f.area.ordered()
+            (f.filled && chain_to([a, b], false, own) <= radius) || chain_apart(own.corners(), true, a, b) <= near
+        }
+        .Pen(line) | .Marker(line) => chain_apart(line, false, a, b) <= near
+        .Words(_) => chain_to([a, b], false, m.bounds) <= radius
+        .Paste(p) => chain_to([a, b], false, p.area) <= radius
+    }
+}
+
+priv fn line_to(shape: [Spot], a: Spot, b: Spot) -> f64 { if inside(shape, a) || inside(shape, b) { 0.0 } else { chain_apart(shape, true, a, b) } }
+
+/// Room around everything chosen, `.None` when nothing is.
+fn chosen_area(marks: [Mark]) -> Option<Area> {
+    let all: Option<Area> = .None
+    for m in marks { if m.chosen { all = .Some(if all is .Some(a) { a.with(m.bounds) } else { m.bounds }) } }
+    all
+}

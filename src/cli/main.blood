@@ -1,0 +1,91 @@
+namespace shaula.cli
+
+/// Everything a command may touch.
+pub bundle Host = { shaula.Sys, std.sys.Stdio }
+
+/// How a command stops. `main` prints it as the error envelope and exits with
+/// the status its `ERR_*` code has in `shaula.faults`.
+pub struct Stop { pub command: str, pub why: shaula.Refused }
+
+fn stop(command: str, code: str, message: str) -> Stop { Stop { command: command.clone(), why: shaula.refused(code, message) } }
+
+fn stop_with(command: str, code: str, message: str, details: str) -> Stop {
+    Stop { command: command.clone(), why: shaula.Refused { code: code.clone(), message: message.clone(), details: details.clone() } }
+}
+
+fn usage(command: str, message: str) -> Stop { stop(command, "ERR_CLI_USAGE", message) }
+
+/// The envelope every answer starts with. Command-specific fields follow it.
+fn envelope(command: str, ok: bool) -> shaula.Obj needs { std.sys.Clock } {
+    shaula.Obj.new().bool("ok", ok).text("contract_version", shaula.CONTRACT).text("command", command).text("timestamp", shaula.stamp())
+}
+
+fn answer(command: str, result: str, warnings: Vec<str>) needs { Host } {
+    shaula.say(envelope(command, true).raw("result", result).texts("warnings", warnings).end())
+    shaula.say("\n")
+}
+
+fn complain(s: Stop) -> u8 needs { Host } {
+    let f = shaula.fault(s.why.code)
+    let error = shaula.Obj.new()
+        .text("code", s.why.code)
+        .text("message", s.why.message)
+        .bool("retryable", f.retryable)
+        .raw("details", s.why.details)
+        .end()
+    shaula.say(envelope(s.command, false).raw("error", error).texts("warnings", []).end())
+    shaula.say("\n")
+    f.exit
+}
+
+fn dispatch(args: Vec<str>, origin: shaula.Origin) -> u8 needs { Host } fails { Stop } {
+    let family = if args.is_empty() { "launch" } else { args[0].clone() }
+    let rest: Vec<str> = [a.clone() for a in args.view_of()[std.num.min(1, args.len())..args.len()]]
+    match family {
+        "launch" => launch(rest)?
+        "menu" => launch(rest)?
+        "run" => launch(rest)?
+        "capture" => capture(rest)?
+        "preflight" => preflight(rest)?
+        "capabilities" => capabilities(rest)?
+        "errors" => errors(rest)?
+        "settings" => settings(rest)?
+        "shortcuts" => shortcuts(rest)?
+        "config" => config(rest)?
+        "preview" => preview(rest)?
+        "directory" => directory(rest)?
+        "history" => history(rest)?
+        "clipboard" => clipboard(rest)?
+        "explore" => explore(rest)?
+        "doctor" => doctor(rest, origin)?
+        "setup" => { return setup(rest)? }
+        "notify" => notify(rest)?
+        "help" => print("help", rest, HELP)?
+        "--help" => print("help", rest, HELP)?
+        "-h" => print("help", rest, HELP)?
+        "version" => print("version", rest, "shaula ${shaula.VERSION}\n")?
+        "--version" => print("version", rest, "shaula ${shaula.VERSION}\n")?
+        "-V" => print("version", rest, "shaula ${shaula.VERSION}\n")?
+        "skills" => print("skills", rest, SKILL)?
+        "--skills" => print("skills", rest, SKILL)?
+        _ => { fail usage(family, "unsupported command family; use `shaula` or `shaula menu` for the graphical menu, or `shaula --help` for CLI usage") }
+    }
+    0
+}
+
+fn print(command: str, rest: Vec<str>, text: str) needs { std.sys.Stdio } fails { Stop } {
+    if !rest.is_empty() { fail usage(command, "usage: shaula --$command") }
+    shaula.say(text)
+}
+
+pub fn main() -> u8 needs { Host } {
+    // First of all: everything after this must see the desktop session, also
+    // from an SSH login or an agent's shell.
+    let session = shaula.session()
+    provide { std.sys.Env.Overlay(session.patch()) } {
+        match (try dispatch(std.os.args(), session.origin)) {
+            .Ok(code) => code
+            .Err(s) => complain(s)
+        }
+    }
+}

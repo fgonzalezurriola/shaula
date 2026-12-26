@@ -1,0 +1,81 @@
+namespace shaula.preview
+
+/// Opens the text at `p` for typing, in place of a mark or as a new one.
+fn App.write_at(mut a: App, p: Spot, text: str, mark: Option<u64>) needs { ui.Gtk, std.Unsafe } {
+    a.cancel()
+    a.page.choose_none()
+    let view = ui.Gtk.text_view().at(.Start, .Start).sized(1, 1)
+    ui.Gtk.opacity(view, 0.0)
+    ui.Gtk.text_view_tabs(view, false)
+    let buffer = ui.Gtk.text_view_buffer(view)
+    ui.Gtk.buffer_set(buffer, std.bytes.of_str(text), text.len().to_i32())
+    a.desk.on(buffer, c"changed", .Typed)
+    let _ = a.desk.changed(buffer, c"notify::cursor-position", .Typed)
+    ui.Gtk.overlay_add(a.layers, view)
+    let _ = ui.Gtk.focus(view)
+    a.job = .Write
+    a.draft = .Some(Draft { view, buffer, at: p, mark })
+    a.page.panel = .Some(.Words)
+    a.read_draft()
+}
+
+/// Opens a text mark again. Its style becomes the tool's meanwhile, so the
+/// panel edits the text on screen.
+fn App.write_over(mut a: App, id: u64) needs { ui.Gtk, std.Unsafe } {
+    let .Some(i) = a.page.find(id) else { return }
+    let m = a.page.sheet.marks[i].clone()
+    let .Words(w) = m.shape else { return }
+    a.page.styles.borrow(.Words, m.style())
+    a.write_at(w.at, w.text, .Some(id))
+}
+
+fn App.read_draft(mut a: App) needs { ui.Gtk, std.Unsafe } {
+    let .Some(d) = a.draft else { return }
+    let text = d.buffer.string("text")
+    let left = d.buffer.number("cursor-position")
+    let caret: u64 = 0
+    // GTK counts characters; everything here counts bytes.
+    while left > 0 && caret < text.len() {
+        caret += 1
+        while caret < text.len() && text.byte(caret) & 0xc0 == 0x80 { caret += 1 }
+        left -= 1
+    }
+    a.draft = .Some(Draft { view: d.view, buffer: d.buffer, at: d.at, mark: d.mark, text, caret })
+}
+
+/// The text being typed, as the mark it will be.
+fn App.draft_words(a: App) -> Option<Words> {
+    let .Some(d) = a.draft else { return .None }
+    let s = a.page.styles.of(.Words)
+    .Some(Words { at: d.at, text: d.text.clone(), size: s.width, side: s.side, sketch: s.sketch })
+}
+
+/// Turns the draft into a mark and chooses it. Erasing all of an old text
+/// deletes its mark, and leaving it as it was is no edit.
+fn App.finish_text(mut a: App) needs { ui.Gtk, std.Unsafe } {
+    a.read_draft()
+    let .Some(w) = a.draft_words() else { return }
+    let old: Option<u64> = if a.draft is .Some(d) { d.mark } else { .None }
+    let s = a.page.styles.of(.Words)
+    let blank = w.text.trim().is_empty()
+    a.cancel()
+    let _ = ui.Gtk.focus(a.canvas)
+    if old is .Some(id) && a.page.find(id) is .Some(i) {
+        a.page.choose { m => m.id == id }
+        if blank {
+            a.page.delete_marks()
+            return
+        }
+        let same = if a.page.sheet.marks[i].shape is .Words(was) { was.text == w.text } else { false }
+        if !same || a.page.sheet.marks[i].style() != s {
+            a.page.step("edit text")
+            a.page.sheet.marks[i].shape = .Words(w.clone())
+            a.page.sheet.marks[i].wear(s)
+        }
+    } else if !blank {
+        a.page.insert(Mark { id: 0, color: s.color, width: 0.0, shape: .Words(w.clone()) }, "text")
+    } else {
+        return
+    }
+    a.tool = .Select
+}

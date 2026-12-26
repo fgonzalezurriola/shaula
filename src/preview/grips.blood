@@ -1,0 +1,79 @@
+namespace shaula.preview
+
+/// A handle of a chosen mark. `Side` says which edges it drags: -1 the left or
+/// top one, 1 the right or bottom one, 0 neither.
+@derive(Copy, Eq)
+enum Grip { Side(i32, i32), From, To, Bend }
+
+/// The edges first, then the corners, so corners win where they overlap.
+const SIDES_OF: [(i32, i32); 8] = [(0, -1), (1, 0), (0, 1), (-1, 0), (-1, -1), (1, -1), (1, 1), (-1, 1)]
+
+/// The handles of a mark, the uppermost last.
+fn Mark.grips(m: Mark) -> Vec<(Grip, Spot)> {
+    let out: Vec<(Grip, Spot)> = []
+    match m.shape {
+        .Arrow(a) => {
+            let mid = a.from.toward(a.to, 0.5)
+            out.push((.Bend, mid.toward(a.bend ?? mid, 0.5)))
+            out.push((.To, a.to))
+            out.push((.From, a.from))
+        }
+        .Frame(_) | .Paste(_) | .Words(_) => {
+            let frame = m.shape is .Frame(_)
+            let o = m.outline()
+            for (x, y) in SIDES_OF {
+                if frame || x * y != 0 { out.push((.Side(x, y), o.middle().by(x.to_f64() * o.w / 2.0, y.to_f64() * o.h / 2.0))) }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn Grip.cursor(g: Grip) -> str {
+    match g {
+        .Side(x, y) => if y == 0 { "ew-resize" } else if x == 0 { "ns-resize" } else if x == y { "nwse-resize" } else { "nesw-resize" }
+        _ => "grab"
+    }
+}
+
+/// The mark after its handle was dragged to `p`, or `.None` when that would
+/// make it too small. `least` is the smallest side of an image.
+fn Mark.pulled(m: Mark, g: Grip, p: Spot, image: Area, least: f64) -> Option<Mark> needs { ui.Gtk } {
+    let next = m.clone()
+    match m.shape {
+        .Arrow(a) => {
+            let from = if g == .From { p } else { a.from }
+            let to = if g == .To { p } else { a.to }
+            if from.to(to) < 3.0 { return .None }
+            // The curve passes through the middle handle, not its control point.
+            let bend: Option<Spot> = if g == .Bend { .Some(at(2.0 * p.x - 0.5 * (from.x + to.x), 2.0 * p.y - 0.5 * (from.y + to.y))) } else { a.bend }
+            next.shape = .Arrow(Arrow { from, to, bend, ..a })
+        }
+        .Frame(f) => {
+            let .Side(x, y) = g else { return .None }
+            let o = f.area.ordered()
+            let start = at(if x < 0 { p.x } else { o.x }, if y < 0 { p.y } else { o.y })
+            let end = at(if x > 0 { p.x } else { o.right() }, if y > 0 { p.y } else { o.bottom() })
+            let area = between(start, end).cut(image)
+            if area.w < 3.0 || area.h < 3.0 { return .None }
+            next.shape = .Frame(Frame { area, ..f })
+        }
+        .Paste(i) => {
+            let .Side(x, y) = g else { return .None }
+            next.shape = .Paste(Paste { area: pull(i.area, x, y, image).image(i.area, p, least), ..i })
+        }
+        .Words(w) => {
+            let .Side(x, y) = g else { return .None }
+            next.shape = .Words(pull(m.outline(), x, y, image).words(w, p))
+        }
+        _ => {}
+    }
+    next.fit()
+    .Some(next)
+}
+
+priv fn pull(o: Area, x: i32, y: i32, limits: Area) -> Pull {
+    let reach = at(x.to_f64() * o.w / 2.0, y.to_f64() * o.h / 2.0)
+    Pull { fixed: o.middle().by(-reach.x, -reach.y), held: o.middle().by(reach.x, reach.y), limits }
+}

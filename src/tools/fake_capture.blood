@@ -1,0 +1,40 @@
+namespace shaula.fake
+
+/// Stands in for grim and the portal in the QA scripts, with their arguments:
+/// writes a plain PNG of the size a real capture of `--mode` would have.
+pub fn main() -> u8 needs { shaula.Sys } {
+    let mode = ""
+    let area = ""
+    let output = ""
+    let args = std.os.args()
+    for i in 0..args.len().saturating_sub(1) {
+        match args[i] {
+            "--mode" => { mode = args[i + 1].clone() }
+            "--geometry" => { area = args[i + 1].clone() }
+            "--output" => { output = args[i + 1].clone() }
+            _ => ()
+        }
+    }
+    if mode.is_empty() || output.is_empty() { return 2 }
+    let (w, h): (u64, u64) = match mode {
+        "area" => size(area) ?? (640, 360)
+        "window" => (1280, 720)
+        _ => (1920, 1080)
+    }
+    let picture = shaula.Picture { w, h, channels: 3, data: Vec.filled(w * h * 3, 0x60) }
+    try {
+        shaula.make_dirs(shaula.parent(output), 0o755)?
+        std.sys.Fs.write(output, picture.png(1))?
+        0
+    } catch { std.sys.IoError { .. } => 5 }
+}
+
+/// The `WxH` in grim's `X,Y WxH`.
+fn size(area: str) -> Option<(u64, u64)> {
+    if (try area.split_once(" ")) is .Ok(parts) && (try parts.after.split_once("x")) is .Ok(sides) {
+        let w: Option<u64> = try std.num.parse_u64(sides.before)
+        let h: Option<u64> = try std.num.parse_u64(sides.after)
+        if w is .Some(w) && h is .Some(h) { return .Some((w, h)) }
+    }
+    .None
+}

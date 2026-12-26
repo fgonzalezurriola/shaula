@@ -1,0 +1,132 @@
+namespace shaula
+
+/// What a finished program left behind. A program stopped by a signal has
+/// 128 plus the signal as its code, like in a shell.
+pub struct Ran { pub code: i32, pub out: str, pub err: str }
+
+priv fn exit_code(e: std.sys.Exit) -> i32 {
+    match e {
+        .Code(code) => code.to_i32()
+        .Signal(number) => 128 + number.to_i32()
+        .Unknown => 127
+    }
+}
+
+pub fn command(argv: Vec<str>, extra: Vec<(str, str)>) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(argv[0])
+    for a in argv.view_of()[1..argv.len()] { std.sys.arg(mut cmd, a) }
+    // The environment always goes explicitly: the session layer may hold
+    // variables the process itself never had.
+    cmd.env = .Some(child_env(extra))
+    cmd
+}
+
+/// Runs `argv` with no input and collects its output. `.None` when it could
+/// not start at all.
+pub fn run_with(argv: Vec<str>, extra: Vec<(str, str)>) -> Option<Ran> needs { std.sys.Env, std.sys.Process } {
+    run_limited(argv, extra, 0)
+}
+
+pub fn run_limited(argv: Vec<str>, extra: Vec<(str, str)>, limit_ns: u64) -> Option<Ran> needs { std.sys.Env, std.sys.Process } {
+    let cmd = command(argv, extra)
+    std.sys.timeout(mut cmd, limit_ns)
+    let .Ok(out) = (try std.sys.run_bytes(cmd, 4 * 1024 * 1024)) else { return .None }
+    if out.spawn is .Some(_) { return .None }
+    .Some(Ran {
+        code: if out.timed_out { 124 } else { exit_code(out.status) }
+        out: std.text.from_utf8_lossy(out.stdout.view_of())
+        err: std.text.from_utf8_lossy(out.stderr.view_of())
+    })
+}
+
+pub fn run(argv: Vec<str>) -> Option<Ran> needs { std.sys.Env, std.sys.Process } { run_with(argv, []) }
+
+/// The output of a program that ended well, or `.None`.
+pub fn output_of(argv: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    let .Some(r) = run(argv) else { return .None }
+    if r.code == 0 { .Some(r.out.clone()) } else { .None }
+}
+
+pub fn succeeds(argv: Vec<str>) -> bool needs { std.sys.Env, std.sys.Process } { output_of(argv) is .Some(_) }
+
+/// How starting a program that outlives this one went.
+@derive(Copy, Eq)
+pub enum Start { Ready, Unavailable, Late, WrongReply, Exited, Broken }
+
+/// Starts `argv` in its own session, gives it `input` and waits until it
+/// prints exactly `ready`. Only then is it left running: every other outcome
+/// kills it, so a failed start leaves no process behind.
+pub fn start_detached(argv: Vec<str>, input: [u8], ready: str, limit_ns: u64) -> Start needs { std.sys.Env, std.sys.Process } {
+    let cmd = command(argv, [])
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true
+    }
+    let .Ok(child) = (try std.sys.spawn_io(cmd, opts)) else { return .Unavailable }
+    let how = greet(mut child, input, ready, limit_ns)
+    if how is .Ready { leave(move child) } else { std.sys.IoChild.abort(move child) }
+    how
+}
+
+/// Lets a child go on by itself.
+pub fn leave(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => ()
+        .Err(std.sys.IoDetachError { child: back, .. }) => std.sys.IoChild.abort(move back)
+    }
+}
+
+priv fn greet(mut child: std.sys.IoChild, input: [u8], ready: str, limit_ns: u64) -> Start needs { std.sys.Process } {
+    if (try child.write_all(input)) is .Err(_) { return .Broken }
+    child.close_stdin()
+    let got = std.bytes.Bytes.new()
+    while got.len() < ready.len() {
+        let n = try { child.read_stdout_within(mut got, limit_ns)? } catch {
+            std.sys.IoError { kind, .. } => { return if kind is .TimedOut { .Late } else { .Broken } }
+        }
+        if n == 0 { return if got.len() == 0 { .Exited } else { .WrongReply } }
+    }
+    if (got.to_str() ?? "") == ready { .Ready } else { .WrongReply }
+}
+
+/// Starts `argv` in its own session, where it can outlive this process.
+pub fn launch_child(argv: Vec<str>, extra: Vec<(str, str)>) -> Option<std.sys.IoChild> needs { std.sys.Env, std.sys.Process } {
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true
+    }
+    match move (try std.sys.spawn_io(command(argv, extra), opts)) {
+        .Ok(child) => .Some(move child)
+        .Err(_) => .None
+    }
+}
+
+/// Starts `argv` and leaves it alone. False when it could not start.
+pub fn launch(argv: Vec<str>, extra: Vec<(str, str)>) -> bool needs { std.sys.Env, std.sys.Process } {
+    let .Some(child) = launch_child(argv, extra) else { return false }
+    leave(move child)
+    true
+}
+
+/// Runs `argv` with `input` and returns its exit status, or `.None` when it
+/// could not start.
+pub fn run_input(argv: Vec<str>, input: [u8]) -> Option<i32> needs { std.sys.Env, std.sys.Process } {
+    let opts = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let .Ok(child) = (try std.sys.spawn_io(command(argv, []), opts)) else { return .None }
+    // A program may read only part of its input; its status tells how it went.
+    let _ = try child.write_all(input)
+    child.close_stdin()
+    match (try std.sys.IoChild.wait(move child)) {
+        .Ok(e) => .Some(exit_code(e))
+        .Err(_) => .Some(127)
+    }
+}
+
+/// Runs `argv` and waits, without its output: this process answers in JSON
+/// and nothing else may write there. `.None` when it could not start.
+pub fn run_quiet(argv: Vec<str>) -> Option<i32> needs { std.sys.Env, std.sys.Process } {
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let .Ok(child) = (try std.sys.spawn_io(command(argv, []), opts)) else { return .None }
+    match (try std.sys.IoChild.wait(move child)) {
+        .Ok(e) => .Some(exit_code(e))
+        .Err(_) => .Some(127)
+    }
+}

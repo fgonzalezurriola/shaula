@@ -1,0 +1,282 @@
+namespace shaula.preview
+
+/// A capture nobody saved yet. The preview owns these files and deletes them.
+fn is_temporary(path: str) -> bool needs { std.sys.Env } {
+    path.starts_with("/tmp/shaula/captures/") || path.starts_with("${shaula.runtime_path("captures")}/")
+}
+
+priv fn is_png(path: str) -> bool { path.len() > 4 && std.bytes.eq_ignore_ascii_case(std.bytes.of_str(path), path.len() - 4, path.len(), ".png") }
+
+priv fn as_png(path: str) -> str { if is_png(path) { path.clone() } else { "$path.png" } }
+
+priv fn wanted(name: str) -> bool needs { std.sys.Env } { shaula.flag(name) ?? true }
+
+/// Draws the page into a PNG. It has alpha only if the screenshot had.
+priv fn Page.png(mut g: Page) -> Vec<u8> needs { ui.Gtk } {
+    g.tidy()
+    let (w, h) = (g.pixels().w, g.pixels().h)
+    let image = ui.Gtk.image(0, w.to_i32(), h.to_i32())
+    let p = ui.Gtk.pen(image)
+    g.draw(p)
+    ui.Gtk.pen_free(p)
+    let out = shaula.Picture { w, h, channels: 4, data: image.pixels(w, h) }
+    ui.Gtk.image_free(image)
+    if g.pixels().channels == 3 { out.plain().png(2) } else { out.png(2) }
+}
+
+/// The file on disk, while it still is what the page shows. It may be gone:
+/// old captures are swept away.
+priv fn App.original(a: App) -> Option<str> needs { std.sys.Fs } {
+    if !a.page.sheet.edited && !a.baked && is_png(a.path) && shaula.is_file(a.path) { .Some(a.path.clone()) } else { .None }
+}
+
+/// Ends what is half done, so it is part of what gets exported.
+priv fn App.settle(mut a: App) needs { ui.Gtk, std.Unsafe } {
+    a.finish_text()
+    if a.job == .Rub { a.erase() }
+}
+
+/// Puts the image on the clipboard as a PNG.
+fn App.copy_out(mut a: App) needs { shaula.Sys, std.sys.Stdio, ui.Gtk, std.Unsafe } {
+    a.settle()
+    a.told.last = "copy"
+    a.told.copied = false
+    let own = a.original()
+    let file = if own is .Some(path) { path.clone() } else { "${std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"}/shaula-preview-${std.sys.Clock.wall().ns}.png" }
+    // Only this user may read it, unlike a screenshot saved on purpose.
+    if own is .None && (try std.sys.Fs.write(file, a.page.png())) is .Err(_) {
+        a.failed("copy render", "Could not copy screenshot", "could not write $file")
+        return
+    }
+    match (try shaula.copy_png(file)) {
+        .Ok(_) => {
+            a.told.copied = true
+            let image: Option<str> = if wanted("SHAULA_NOTIFY_THUMBNAILS") && !is_temporary(file) { .Some(file.clone()) } else { .None }
+            let note = shaula.Note { summary: "Screenshot captured", body: "You can paste the image from the clipboard.", image }
+            a.told.notified = !wanted("SHAULA_NOTIFY_SUCCESS") || note.show() is .Some(_)
+        }
+        .Err(why) => a.failed("copy", "Could not copy screenshot", why.token())
+    }
+    // The note may still be reading its picture; a later run sweeps it away.
+    if own is .None && !a.told.notified { let _ = try std.sys.Fs.remove(file) }
+}
+
+/// Reports a failure on the desktop, since the window may be about to close.
+priv fn App.failed(mut a: App, what: str, summary: str, why: str) needs { shaula.Sys, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("shaula-preview $what failed: $why")
+    let note = shaula.Note { summary: summary.clone(), body: why.clone(), ms: 6000, transient: false }
+    a.told.notified = !wanted("SHAULA_NOTIFY_ERRORS") || note.show() is .Some(_)
+}
+
+/// A new file in the screenshots folder.
+priv fn new_path() -> str needs { shaula.Sys } fails { shaula.Refused } {
+    let dir = shaula.save_dir(shaula.var("SHAULA_SAVE_FOLDER") ?? "", true)?
+    shaula.unique_path(dir, shaula.var("SHAULA_FILENAME_TEMPLATE") ?? "")?
+}
+
+/// Writes the image to `path`, which from then on is the file being edited.
+priv fn App.save_to(mut a: App, path: str) -> bool needs { shaula.Sys, std.sys.Stdio, ui.Gtk, std.Unsafe } {
+    a.settle()
+    a.told.last = "save"
+    a.told.is_saved = false
+    let own = a.original()
+    if own != .Some(path.clone()) {
+        let bytes = if own is .Some(from) { std.sys.Fs.read(from) ?? a.page.png() } else { a.page.png() }
+        if (try shaula.put_file(path, bytes)) is .Err(e) {
+            a.failed("save", "Could not save screenshot", e.kind.message())
+            return false
+        }
+    }
+    a.told.is_saved = true
+    a.told.saved = .Some(path.clone())
+    a.path = path.clone()
+    a.baked = a.page.sheet.edited
+    true
+}
+
+priv fn App.say_saved(mut a: App) needs { shaula.Sys } {
+    if !wanted("SHAULA_NOTIFY_SUCCESS") {
+        a.told.notified = true
+        return
+    }
+    let thumbnail = wanted("SHAULA_NOTIFY_THUMBNAILS")
+    a.told.notified = shaula.note_saved(shaula.helper("SHAULA_BIN", "shaula"), shaula.absolute(a.path), thumbnail)
+}
+
+/// Saves a new screenshot in the usual folder.
+fn App.save(mut a: App) needs { shaula.Sys, std.sys.Stdio, ui.Gtk, std.Unsafe } {
+    let path = try { new_path()? } catch {
+        shaula.Refused { message, .. } => {
+            a.told.last = "save"
+            a.told.is_saved = false
+            a.failed("quick save", "Could not save screenshot", message)
+            return
+        }
+    }
+    if !a.save_to(path) { return }
+    a.say_saved()
+    if shaula.var("SHAULA_PREVIEW_CLOSE_ON_SAVE") == .Some("1") { a.done = true }
+}
+
+/// Accepts the image: a capture is saved as a new screenshot, and any other
+/// file over itself. The window closes even when that fails.
+fn App.finish(mut a: App) needs { shaula.Sys, std.sys.Stdio, ui.Gtk, std.Unsafe } {
+    a.told.copied = false
+    if is_temporary(a.path) { a.save() } else if a.save_to(as_png(a.path)) { a.say_saved() }
+    a.done = true
+    if !copies_too() { return }
+    a.told.last = "copy"
+    if !a.told.is_saved { return }
+    match (try shaula.copy_png(a.path)) {
+        .Ok(_) => a.told.copied = true
+        .Err(why) => a.failed("copy", "Could not copy screenshot", why.token())
+    }
+}
+
+/// Whether accepting also copies.
+fn copies_too() -> bool needs { std.sys.Env } { shaula.var("SHAULA_PREVIEW_COPY_ON_ACCEPT") == .Some("1") }
+
+fn App.ask_where(mut a: App) needs { shaula.Sys, ui.Gtk, std.Unsafe } {
+    a.settle()
+    let c = ui.Gtk.chooser(ui.z("Save Shaula Preview"), a.window, 1, ui.z("Save"), ui.z("Cancel"))
+    if (try shaula.save_dir(shaula.var("SHAULA_SAVE_FOLDER") ?? "", true)) is .Ok(dir) {
+        let f = ui.Gtk.file(ui.z(dir))
+        let _ = ui.Gtk.chooser_folder(c, f, 0)
+        ui.Gtk.unref(f)
+    }
+    let name = if is_temporary(a.path) { shaula.base(new_path() ?? "screenshot.png") } else { as_png(shaula.base(a.path)) }
+    ui.Gtk.chooser_name(c, ui.z(name))
+    a.desk.answer(c, .SaveAs)
+    ui.Gtk.chooser_show(c)
+}
+
+fn App.save_chosen(mut a: App, hit: ui.Hit) needs { shaula.Sys, std.sys.Stdio, ui.Gtk, std.Unsafe } {
+    let c = ui.Obj { at: hit.from }
+    if hit.n == ui.YES {
+        if ui.chosen_path(c) is .Some(path) {
+            if a.save_to(as_png(path)) { a.say_saved() }
+        } else {
+            a.failed("save", "Could not save screenshot", "Save failed")
+        }
+    }
+    ui.Gtk.unref(c)
+}
+
+fn App.copy_color(a: App) needs { shaula.Sys, std.sys.Stdio } {
+    let .Some(c) = a.under else { return }
+    if (try shaula.copy_text(c.hex())) is .Err(why) { std.sys.Stdio.eprintln("shaula-preview copy hover color failed: ${why.token()}") }
+}
+
+/// The most that is read from the clipboard, and the longest text to insert.
+const MAX_PASTE: u64 = 134_217_728
+const MAX_TEXT: u64 = 262_144
+
+/// The biggest side and pixel count an inserted image may have.
+const MAX_SIDE: u64 = 16_384
+const MAX_PIXELS: u64 = 32_000_000
+
+fn fits(w: u64, h: u64, pixels: u64) -> bool { w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && w * h <= pixels }
+
+/// What wl-paste prints. It does not need the window to have the focus, and
+/// the limit keeps a program that never sends its data from blocking this one.
+priv fn clipboard(args: Vec<str>) -> Option<Vec<u8>> needs { shaula.Sys } {
+    let argv: Vec<str> = [shaula.helper("SHAULA_WL_PASTE_BIN", "wl-paste")]
+    for a in args { argv.push(a.clone()) }
+    let cmd = shaula.command(argv, [])
+    std.sys.timeout(mut cmd, 3_000_000_000)
+    let .Ok(out) = (try std.sys.run_bytes(cmd, MAX_PASTE)) else { return .None }
+    if out.spawn is .Some(_) || out.timed_out || !(out.status is .Code(0)) { return .None }
+    .Some(out.stdout.view_of().to_vec())
+}
+
+/// The best type on the clipboard among those that start with `kind`.
+priv fn offered(kind: str, best: str) -> Option<str> needs { shaula.Sys } {
+    let types = std.text.from_utf8_lossy(clipboard(["--list-types"]) ?? { return .None })
+    let found: Option<str> = .None
+    for t in types.lines() {
+        if t == best { return .Some(t.clone()) }
+        if found is .None && t.starts_with(kind) { found = .Some(t.clone()) }
+    }
+    found
+}
+
+/// The clipboard's image, as it is encoded there.
+fn clipboard_image() -> Option<Vec<u8>> needs { shaula.Sys } {
+    let .Some(t) = offered("image/", "image/png") else { return .None }
+    clipboard(["--no-newline", "--type", t])
+}
+
+/// Where something that size lands: the middle of the part of the image on
+/// screen, made smaller if it would not fit there.
+priv fn App.landing(a: App, w: f64, h: f64) -> Area {
+    let image = a.page.whole()
+    let seen = a.view.seen().cut(image)
+    let room = (if seen.is_empty() { image } else { seen }).inset(16.0 / a.view.zoom)
+    let scale = std.f64.min(1.0, std.f64.min(room.w / w, room.h / h))
+    let mid = room.middle()
+    Area { x: mid.x - w * scale / 2.0, y: mid.y - h * scale / 2.0, w: w * scale, h: h * scale }
+}
+
+priv fn Area.inset(a: Area, n: f64) -> Area {
+    let (x, y) = (std.f64.min(n, a.w / 4.0), std.f64.min(n, a.h / 4.0))
+    Area { x: a.x + x, y: a.y + y, w: a.w - 2.0 * x, h: a.h - 2.0 * y }
+}
+
+/// Inserts what the desktop's clipboard holds as a mark of its own.
+fn App.paste_outside(mut a: App) needs { shaula.Sys, ui.Gtk, std.Unsafe } {
+    a.finish_text()
+    if offered("image/", "image/png") is .Some(t) {
+        let bytes = clipboard(["--no-newline", "--type", t]) ?? {
+            a.tell("Clipboard image could not be read. Copy the image again and retry.", true)
+            return
+        }
+        a.paste_image(bytes)
+    } else if offered("text/", "text/plain;charset=utf-8") is .Some(t) {
+        let bytes = clipboard(["--no-newline", "--type", t]) ?? {
+            a.tell("Clipboard text could not be read. Copy the text again and retry.", true)
+            return
+        }
+        a.paste_text(bytes)
+    } else {
+        a.tell("Clipboard has no supported text or image.", false)
+    }
+}
+
+priv fn App.paste_image(mut a: App, bytes: [u8]) needs { ui.Gtk } {
+    let p = load_image(bytes) ?? shaula.Picture { w: 0, h: 0, channels: 3, data: [] }
+    if !fits(p.w, p.h, MAX_PIXELS) {
+        a.tell("Clipboard image is invalid or too large. Use an image under 16,384 px per side and 32 megapixels.", true)
+        return
+    }
+    let area = a.landing(p.w.to_f64(), p.h.to_f64())
+    a.cancel()
+    let photo = a.page.album.add(move p)
+    a.page.insert(Mark { id: 0, color: WHITE, width: 0.0, shape: .Paste(Paste { photo, area }) }, "paste image")
+    a.tool = .Select
+}
+
+priv fn App.paste_text(mut a: App, bytes: [u8]) needs { ui.Gtk } {
+    let text = std.text.from_utf8_slice(bytes) ?? {
+        a.tell("Clipboard text is not valid Unicode text.", true)
+        return
+    }
+    if text.trim().is_empty() || bytes.len() > MAX_TEXT {
+        a.tell(if text.trim().is_empty() { "Clipboard text is empty or contains only whitespace." } else { "Clipboard text is too large. Paste text smaller than 256 KiB." }, true)
+        return
+    }
+    let mid = a.landing(1.0, 1.0).middle()
+    let s = a.page.styles.of(.Words)
+    let m = Mark { id: 0, color: s.color, width: 0.0, shape: .Words(Words { at: mid, text: text.replace("\r\n", "\n"), size: s.width, side: s.side, sketch: s.sketch }) }
+    m.fit()
+    m.move_by(mid.x - m.bounds.middle().x, mid.y - m.bounds.middle().y)
+    let room = a.page.whole().inset(16.0 / a.view.zoom)
+    m.move_by(shift(m.bounds.x, m.bounds.w, room.x, room.w), shift(m.bounds.y, m.bounds.h, room.y, room.h))
+    a.cancel()
+    a.page.insert(move m, "paste text")
+    a.tool = .Select
+}
+
+/// How far to move a span to bring it inside another, start first.
+priv fn shift(x: f64, w: f64, low: f64, room: f64) -> f64 {
+    if w >= room || x < low { low - x } else if x + w > low + room { low + room - x - w } else { 0.0 }
+}

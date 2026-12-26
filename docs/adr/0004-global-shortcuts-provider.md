@@ -13,7 +13,7 @@ The official API contract is the XDG Desktop Portal GlobalShortcuts documentatio
 
 ## Decision
 
-`src/shortcuts/` is the single shortcut subsystem. Settings, `shaula setup`, diagnostics, and explicit `shaula shortcuts` commands use its generic enable, disable, query, and repair operations. Callers do not select a compositor adapter.
+`src/core/shortcuts.blood` is the single shortcut subsystem. Settings, `shaula setup`, diagnostics, and explicit `shaula shortcuts` commands use its generic enable, disable, query, and repair operations. Callers do not select a compositor adapter.
 
 Backend selection is portal-first:
 

@@ -1,0 +1,110 @@
+namespace shaula
+
+/// The state of what a path leads to, following links; `.None` when nothing is there.
+pub fn status(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok()
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    if status(path) is .Some(st) { st.kind is .File } else { false }
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    if status(path) is .Some(st) { st.kind is .Dir } else { false }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { status(path) is .Some(_) }
+
+/// Creates `path` and its missing parents, each with `mode`. An existing
+/// directory keeps the mode its owner gave it.
+pub fn make_dirs(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if is_dir(path) { return }
+    if std.path.parent_view(path) is .Some(up) { make_dirs(up.to_owned(), mode)? }
+    try { std.sys.Fs.create_dir_mode(path, mode)? } catch {
+        std.sys.IoError { kind, path: at } => if !is_dir(path) { fail std.sys.IoError { kind, path: at } }
+    }
+}
+
+pub fn parent(path: str) -> str {
+    match std.path.parent_view(path) {
+        .Some(up) => up.to_owned()
+        .None => "."
+    }
+}
+
+pub fn base(path: str) -> str { std.path.file_name(path) ?? path.clone() }
+
+/// `path` from the root, without `.` and `..`, whether it exists or not.
+pub fn absolute(path: str) -> str needs { std.sys.Fs } {
+    if std.path.is_abs(path) { return std.path.normalize(path) }
+    std.path.normalize(std.path.join(std.sys.Fs.read_link("/proc/self/cwd") ?? "/", path))
+}
+
+pub fn home() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("HOME") ?? "/" }
+
+/// One of the XDG base directories, or its default under the home directory.
+priv fn xdg(name: str, otherwise: str) -> str needs { std.sys.Env } {
+    let given = std.sys.Env.var_non_empty(name) ?? ""
+    if std.path.is_abs(given) { given } else { std.path.join(home(), otherwise) }
+}
+
+pub fn state_dir() -> str needs { std.sys.Env } { xdg("XDG_STATE_HOME", ".local/state") }
+pub fn cache_dir() -> str needs { std.sys.Env } { xdg("XDG_CACHE_HOME", ".cache") }
+pub fn data_dir() -> str needs { std.sys.Env } { xdg("XDG_DATA_HOME", ".local/share") }
+
+/// The configuration root, or `.None` when neither variable names one.
+pub fn config_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(dir) { return .Some(dir.clone()) }
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return .None }
+    .Some(std.path.join(home, ".config"))
+}
+
+/// A path for files that last as long as the login session.
+pub fn runtime_path(rel: str) -> str needs { std.sys.Env } {
+    let root = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/tmp"
+    std.path.join(std.path.join(root, "shaula"), rel)
+}
+
+/// The user id of this process, as the kernel prints it.
+pub fn uid() -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/status") ?? ""
+    for line in text.lines() {
+        if line.starts_with("Uid:") {
+            let ids = line.split_whitespace()
+            if ids.len() > 1 { return ids[1].clone() }
+        }
+    }
+    ""
+}
+
+/// The path of the running program.
+pub fn self_path() -> Option<str> needs { std.sys.Process } { (try std.sys.Process.self_path()).ok() }
+
+/// The program that plays one part of Shaula: the environment override, the
+/// file next to this program, or the bare name for the PATH to find.
+pub fn helper(override: str, name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if var(override) is .Some(given) { return given.clone() }
+    if self_path() is .Some(me) {
+        let sibling = std.path.join(parent(me), name)
+        if exists(sibling) { return sibling }
+    }
+    name.clone()
+}
+
+/// The first entry of `at` that exists, or the first match on the PATH.
+pub fn find_tool(name: str, at: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    for path in at {
+        if exists(path) { return .Some(path.clone()) }
+    }
+    let path = std.sys.Env.var("PATH") ?? ""
+    for dir in path.split(":") {
+        if dir.is_empty() { continue }
+        let candidate = std.path.join(dir, name)
+        if exists(candidate) { return .Some(candidate) }
+    }
+    .None
+}
+
+pub fn grim() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    find_tool("grim", ["/usr/bin/grim", "/bin/grim", "/usr/local/bin/grim"])
+}

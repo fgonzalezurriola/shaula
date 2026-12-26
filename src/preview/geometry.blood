@@ -1,0 +1,145 @@
+namespace shaula.preview
+
+/// A position in image pixels, unless a name says otherwise.
+@derive(Copy, Eq)
+pub struct Spot { x: f64, y: f64 }
+
+/// A rectangle. Drags may leave it with a negative size until `ordered`.
+@derive(Copy, Eq)
+pub struct Area { x: f64, y: f64, w: f64, h: f64 }
+
+@derive(Copy, Eq)
+pub struct Color { r: f64, g: f64, b: f64, a: f64 }
+
+const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+const PI: f64 = 3.141592653589793
+const FAR: f64 = 1.0e300
+
+fn at(x: f64, y: f64) -> Spot { Spot { x, y } }
+
+fn Spot.by(p: Spot, dx: f64, dy: f64) -> Spot { Spot { x: p.x + dx, y: p.y + dy } }
+
+fn Spot.to(a: Spot, b: Spot) -> f64 { std.f64.hypot(a.x - b.x, a.y - b.y) }
+
+/// The point a share `t` of the way to `b`.
+fn Spot.toward(a: Spot, b: Spot, t: f64) -> Spot { Spot { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t } }
+
+fn Spot.within(p: Spot, a: Area) -> Spot { Spot { x: std.f64.clamp(p.x, a.x, a.right()), y: std.f64.clamp(p.y, a.y, a.bottom()) } }
+
+fn between(a: Spot, b: Spot) -> Area {
+    let x = std.f64.min(a.x, b.x)
+    let y = std.f64.min(a.y, b.y)
+    Area { x, y, w: std.f64.max(a.x, b.x) - x, h: std.f64.max(a.y, b.y) - y }
+}
+
+fn around(points: [Spot]) -> Area {
+    if points.is_empty() { return Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    let a = points[0]
+    let b = points[0]
+    for p in points {
+        a = Spot { x: std.f64.min(a.x, p.x), y: std.f64.min(a.y, p.y) }
+        b = Spot { x: std.f64.max(b.x, p.x), y: std.f64.max(b.y, p.y) }
+    }
+    between(a, b)
+}
+
+fn Area.right(a: Area) -> f64 { a.x + a.w }
+fn Area.bottom(a: Area) -> f64 { a.y + a.h }
+fn Area.middle(a: Area) -> Spot { Spot { x: a.x + a.w / 2.0, y: a.y + a.h / 2.0 } }
+fn Area.ordered(a: Area) -> Area { between(at(a.x, a.y), at(a.right(), a.bottom())) }
+fn Area.by(a: Area, dx: f64, dy: f64) -> Area { Area { x: a.x + dx, y: a.y + dy, ..a } }
+fn Area.grown(a: Area, n: f64) -> Area { Area { x: a.x - n, y: a.y - n, w: a.w + n * 2.0, h: a.h + n * 2.0 } }
+fn Area.is_empty(a: Area) -> bool { a.w <= 0.5 || a.h <= 0.5 }
+fn Area.has(a: Area, p: Spot) -> bool { p.x >= a.x && p.y >= a.y && p.x <= a.right() && p.y <= a.bottom() }
+fn Area.meets(a: Area, b: Area) -> bool { a.x <= b.right() && a.right() >= b.x && a.y <= b.bottom() && a.bottom() >= b.y }
+
+/// Clockwise from the top left.
+fn Area.corners(a: Area) -> Vec<Spot> { [at(a.x, a.y), at(a.right(), a.y), at(a.right(), a.bottom()), at(a.x, a.bottom())] }
+
+fn Area.with(a: Area, b: Area) -> Area {
+    let x = std.f64.min(a.x, b.x)
+    let y = std.f64.min(a.y, b.y)
+    Area { x, y, w: std.f64.max(a.right(), b.right()) - x, h: std.f64.max(a.bottom(), b.bottom()) - y }
+}
+
+/// The part of `a` inside `b`, of size zero when they do not meet.
+fn Area.cut(a: Area, b: Area) -> Area {
+    let x = std.f64.clamp(a.x, b.x, b.right())
+    let y = std.f64.clamp(a.y, b.y, b.bottom())
+    Area { x, y, w: std.f64.max(std.f64.min(a.right(), b.right()) - x, 0.0), h: std.f64.max(std.f64.min(a.bottom(), b.bottom()) - y, 0.0) }
+}
+
+fn Color.hex(c: Color) -> str {
+    let out = "#"
+    for v in [c.r, c.g, c.b] {
+        let n = (std.f64.clamp(v, 0.0, 1.0) * 255.0 + 0.5).floor().to_u64()
+        out.push("0123456789ABCDEF"[n / 16..n / 16 + 1])
+        out.push("0123456789ABCDEF"[n % 16..n % 16 + 1])
+    }
+    out
+}
+
+fn Color.alpha(c: Color, a: f64) -> Color { Color { a, ..c } }
+
+/// How far a point is from a line between two others.
+fn Spot.off(p: Spot, a: Spot, b: Spot) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len = dx * dx + dy * dy
+    if len <= 0.000001 { return p.to(a) }
+    let t = std.f64.clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len, 0.0, 1.0)
+    p.to(at(a.x + t * dx, a.y + t * dy))
+}
+
+fn turn(a: Spot, b: Spot, c: Spot) -> f64 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+
+fn spans(p: Spot, a: Spot, b: Spot) -> bool { between(a, b).grown(0.0001).has(p) }
+
+fn cross(a: Spot, b: Spot, c: Spot, d: Spot) -> bool {
+    let one = turn(a, b, c)
+    let two = turn(a, b, d)
+    let three = turn(c, d, a)
+    let four = turn(c, d, b)
+    if one * two < 0.0 && three * four < 0.0 { return true }
+    (one.abs() <= 0.0001 && spans(c, a, b)) || (two.abs() <= 0.0001 && spans(d, a, b)) || (three.abs() <= 0.0001 && spans(a, c, d)) || (four.abs() <= 0.0001 && spans(b, c, d))
+}
+
+/// The distance between two lines, zero when they cross.
+fn apart(a: Spot, b: Spot, c: Spot, d: Spot) -> f64 {
+    if cross(a, b, c, d) { return 0.0 }
+    std.f64.min(std.f64.min(a.off(c, d), b.off(c, d)), std.f64.min(c.off(a, b), d.off(a, b)))
+}
+
+/// The nearest a line comes to a chain of points, closed into a loop or not.
+fn chain_apart(points: [Spot], closed: bool, a: Spot, b: Spot) -> f64 {
+    let n = points.len()
+    if n == 0 { return FAR }
+    if n == 1 { return points[0].off(a, b) }
+    let best = FAR
+    for i in 1..n { best = std.f64.min(best, apart(points[i - 1], points[i], a, b)) }
+    if closed { best = std.f64.min(best, apart(points[n - 1], points[0], a, b)) }
+    best
+}
+
+/// Whether a point is inside a closed chain.
+fn inside(points: [Spot], p: Spot) -> bool {
+    let odd = false
+    let j = points.len() - 1
+    for i in 0..points.len() {
+        let a = points[i]
+        let b = points[j]
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { odd = !odd }
+        j = i
+    }
+    odd
+}
+
+/// The distance from a chain to a filled rectangle, zero when they meet.
+fn chain_to(points: [Spot], closed: bool, a: Area) -> f64 {
+    for p in points { if a.has(p) { return 0.0 } }
+    let c = a.corners()
+    if closed && inside(points, c[0]) { return 0.0 }
+    let best = FAR
+    for i in 0u64..4 { best = std.f64.min(best, chain_apart(points, closed, c[i], c[(i + 1) % 4])) }
+    best
+}

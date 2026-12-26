@@ -1,0 +1,112 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  meson:
+    name: Meson ${{ matrix.mode }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mode:
+          - normal
+          - sanitizers
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            clang \
+            curl \
+            dbus-daemon \
+            git \
+            jq \
+            librsvg2-bin \
+            lld \
+            meson \
+            ninja-build \
+            pkg-config \
+            libgtk-4-dev \
+            libwayland-dev \
+            wayland-protocols \
+            wl-clipboard
+
+      - name: Install gtk4-layer-shell
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v1.3.0 https://github.com/wmww/gtk4-layer-shell.git /tmp/gtk4-layer-shell
+          meson setup /tmp/gtk4-layer-shell/build /tmp/gtk4-layer-shell \
+            --prefix=/usr \
+            -Dexamples=false \
+            -Ddocs=false \
+            -Dtests=false \
+            -Dintrospection=false \
+            -Dvapi=false
+          meson compile -C /tmp/gtk4-layer-shell/build
+          sudo meson install -C /tmp/gtk4-layer-shell/build
+          sudo ldconfig
+
+      - name: Install Blood
+        run: |
+          sudo scripts/install-blood.sh /opt/blood
+          echo /opt/blood >> "${GITHUB_PATH}"
+
+      - name: Run the unit tests under the sanitizers
+        if: matrix.mode == 'sanitizers'
+        run: |
+          blood test --asan
+          blood test --ubsan
+
+      - name: Build and run tests
+        # Release and install contracts belong to local QA and the tag workflow;
+        # command-compatibility is self-contained and covers the CLI surface.
+        if: matrix.mode == 'normal'
+        run: |
+          meson setup build-ci
+          meson compile -C build-ci
+          meson test -C build-ci --print-errorlogs --no-suite contract
+          meson test -C build-ci --print-errorlogs command-compatibility
+
+      - name: Verify install payload
+        if: matrix.mode == 'normal'
+        run: |
+          DESTDIR="${PWD}/build-ci/stage" meson install -C build-ci
+          for binary in shaula shaula-overlay shaula-preview shaula-settings shaula-launcher shaula-shortcut-provider shaula-portal-screenshot; do
+            test -x "build-ci/stage/usr/local/bin/${binary}"
+          done
+          test -f build-ci/stage/usr/local/share/applications/shaula.desktop
+          test -f build-ci/stage/usr/local/share/shaula/release-manifest.txt
+          test ! -e build-ci/stage/usr/local/share/icons/hicolor/index.theme
+
+      - name: Verify AUR .SRCINFO regeneration
+        if: matrix.mode == 'normal'
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --volume "${PWD}:/work:ro" \
+            archlinux:base-devel \
+            bash -euxo pipefail -c '
+              useradd --create-home builder
+              for package in shaula shaula-bin; do
+                cp -a "/work/aur/${package}" "/tmp/${package}"
+                chown -R builder:builder "/tmp/${package}"
+                su builder -c "cd /tmp/${package} && makepkg --printsrcinfo" \
+                  > "/tmp/${package}.SRCINFO"
+                diff -u "/work/aur/${package}/.SRCINFO" \
+                  "/tmp/${package}.SRCINFO"
+              done
+            '

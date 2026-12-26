@@ -5,7 +5,8 @@ Every script here is wired into Meson, release CI, or `./dev qa`.
 ## Meson `contract` tests (`./dev check`)
 
 - `assert-command-compatibility.sh`: top-level commands with fake capture, Niri,
-  clipboard, and notification processes. Uses `fake_runtime_capture_helper.c`.
+  clipboard, and notification processes. Uses `shaula-fake-capture`,
+  built from `src/tools/fake_capture.blood` and never installed.
 - `assert-install-contract.sh`: installer and installed payload.
 - `assert-release-contract.sh`: version, manifest, and AUR consistency. Also run
   by `.github/workflows/release.yml`.

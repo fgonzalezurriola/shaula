@@ -1,0 +1,396 @@
+namespace shaula.preview
+
+/// Pixels, and the same pixels as cairo paints them once something has.
+struct Photo { id: u64, pixels: shaula.Picture, image: Option<ui.Image> = .None }
+
+/// Every image that the page, its history or the clipboard still uses. They
+/// name photos by number, so keeping an old page costs no copy of its pixels.
+struct Album { photos: Vec<Photo> = [], next: u64 = 1 }
+
+fn Album.add(mut a: Album, move pixels: shaula.Picture) -> u64 {
+    let id = a.next
+    a.next += 1
+    a.photos.push(Photo { id, pixels: move pixels })
+    id
+}
+
+priv fn Album.slot(a: Album, id: u64) -> u64 {
+    for i in 0..a.photos.len() { if a.photos[i].id == id { return i } }
+    0
+}
+
+/// The image to paint and its size, once `show` has made it.
+fn Album.image(a: Album, id: u64) -> Option<(ui.Image, f64, f64)> {
+    let i = a.slot(id)
+    let .Some(image) = a.photos[i].image else { return .None }
+    .Some((image, a.photos[i].pixels.w.to_f64(), a.photos[i].pixels.h.to_f64()))
+}
+
+fn Album.show(mut a: Album, id: u64) needs { ui.Gtk } {
+    let i = a.slot(id)
+    if a.photos[i].image is .Some(_) { return }
+    let p = a.photos[i].pixels
+    a.photos[i].image = .Some(ui.image(p.w, p.h, p.channels, p.data))
+}
+
+/// Everything an edit changes, so a copy of it is all undo needs.
+struct Sheet {
+    photo: u64
+    marks: Vec<Mark> = []
+    lights: Vec<Light> = []
+    next: u64 = 1
+    edited: bool = false
+}
+
+struct Step { what: str, sheet: Sheet }
+
+const STEPS: u64 = 24
+
+/// A document being edited: its content, its history, and what of it is
+/// picked.
+struct Page {
+    album: Album
+    sheet: Sheet
+    undo: Vec<Step> = []
+    redo: Vec<Step> = []
+    /// The state before a change still under way. It joins the history only if
+    /// the change turns out to do something.
+    held: Option<Step> = .None
+    clip: Vec<Mark> = []
+    pasted: Vec<u64> = []
+    /// Part of the image picked to crop, blur, erase or light up.
+    area: Option<Area> = .None
+    panel: Option<Kind> = .None
+    /// Which light the panel edits.
+    light: Option<u64> = .None
+    styles: Styles
+}
+
+fn Page.pixels(g: Page) -> view shaula.Picture { g.album.photos[g.album.slot(g.sheet.photo)].pixels }
+
+/// The whole image, in its own pixels.
+fn Page.whole(g: Page) -> Area {
+    let i = g.album.slot(g.sheet.photo)
+    Area { x: 0.0, y: 0.0, w: g.album.photos[i].pixels.w.to_f64(), h: g.album.photos[i].pixels.h.to_f64() }
+}
+
+/// Makes the images the page shows ready to paint, and lets go of the rest.
+fn Page.tidy(mut g: Page) needs { ui.Gtk } {
+    let shown = g.sheet.photos()
+    let used = g.sheet.photos()
+    for s in g.undo { used.append_copy(s.sheet.photos()) }
+    for s in g.redo { used.append_copy(s.sheet.photos()) }
+    if g.held is .Some(s) { used.append_copy(s.sheet.photos()) }
+    used.append_copy(photos_of(g.clip))
+    for i in 0..g.album.photos.len() {
+        if g.album.photos[i].image is .Some(image) && !shown.contains(g.album.photos[i].id) {
+            ui.Gtk.image_free(image)
+            g.album.photos[i].image = .None
+        }
+    }
+    g.album.photos.retain { p => used.contains(p.id) }
+    for id in shown { g.album.show(id) }
+}
+
+priv fn photos_of(marks: [Mark]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for m in marks { if m.shape is .Paste(p) { out.push(p.photo) } }
+    out
+}
+
+priv fn Sheet.photos(s: Sheet) -> Vec<u64> {
+    let out = photos_of(s.marks)
+    out.push(s.photo)
+    out
+}
+
+/// Records the page as it is now, before an edit called `what`.
+fn Page.step(mut g: Page, what: str) {
+    remember(mut g.undo, Step { what: what.clone(), sheet: g.sheet.clone() })
+    g.redo.clear()
+    g.sheet.edited = true
+}
+
+priv fn remember(mut steps: Vec<Step>, move s: Step) {
+    steps.push(move s)
+    if steps.len() > STEPS { let _ = try steps.remove(0) }
+}
+
+fn Page.hold(mut g: Page, what: str) { if g.held is .None { g.held = .Some(Step { what: what.clone(), sheet: g.sheet.clone() }) } }
+
+/// Ends what `hold` began.
+fn Page.settle(mut g: Page, changed: bool) {
+    let .Some(s) = g.held.take() else { return }
+    if !changed { return }
+    remember(mut g.undo, move s)
+    g.redo.clear()
+}
+
+/// Goes back to where `hold` began, leaving no trace.
+fn Page.give_up(mut g: Page) { if g.held.take() is .Some(s) { g.sheet = s.sheet.clone() } }
+
+/// What undo would undo, by name.
+fn Page.last(g: Page) -> Option<str> {
+    if g.held is .Some(s) { return .Some(s.what.clone()) }
+    if g.undo.is_empty() { .None } else { .Some(g.undo[g.undo.len() - 1].what.clone()) }
+}
+
+fn Page.ahead(g: Page) -> Option<str> { if g.redo.is_empty() { .None } else { .Some(g.redo[g.redo.len() - 1].what.clone()) } }
+
+/// Goes one step back, or forward again. False when there is none.
+fn Page.travel(mut g: Page, back: bool) -> bool {
+    g.settle(true)
+    let .Some(s) = (if back { g.undo.try_pop() } else { g.redo.try_pop() }) else { return false }
+    let here = Step { what: s.what.clone(), sheet: g.sheet.clone() }
+    if back { remember(mut g.redo, move here) } else { remember(mut g.undo, move here) }
+    g.sheet = s.sheet.clone()
+    g.area = .None
+    g.aim()
+    true
+}
+
+fn Page.count(g: Page) -> u64 {
+    let n: u64 = 0
+    for m in g.sheet.marks { if m.chosen { n += 1 } }
+    n
+}
+
+/// The chosen mark, when it is the only one.
+fn Page.only(g: Page) -> Option<u64> {
+    if g.count() != 1 { return .None }
+    for i in 0..g.sheet.marks.len() { if g.sheet.marks[i].chosen { return .Some(i) } }
+    .None
+}
+
+fn Page.find(g: Page, id: u64) -> Option<u64> {
+    for i in 0..g.sheet.marks.len() { if g.sheet.marks[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Mark.kind(m: Mark) -> Option<Kind> {
+    match m.shape {
+        .Arrow(_) => .Some(.Arrow)
+        .Words(_) => .Some(.Words)
+        .Ruler(_) => .Some(.Ruler)
+        .Frame(_) => .Some(.Frame)
+        .Pen(_) => .Some(.Pen)
+        .Marker(_) => .Some(.Marker)
+        .Paste(_) => .None
+    }
+}
+
+/// Points the panel at the only mark chosen, if there is one.
+priv fn Page.aim(mut g: Page) {
+    g.light = .None
+    g.panel = if g.only() is .Some(i) { g.sheet.marks[i].kind() } else { .None }
+}
+
+/// Chooses exactly the marks `f` picks. A picked mark and a picked area
+/// exclude each other.
+@inline fn Page.choose(mut g: Page, f: Mark -> bool) {
+    g.settle(true)
+    for m in mut g.sheet.marks { m.chosen = f(m) }
+    if g.count() > 0 { g.area = .None }
+    g.aim()
+}
+
+fn Page.choose_none(mut g: Page) { g.choose { _ => false } }
+
+/// Adds a mark on top, chosen or not.
+fn Page.add(mut g: Page, move m: Mark, chosen: bool) needs { ui.Gtk } {
+    m.id = g.sheet.next
+    g.sheet.next += 1
+    m.chosen = chosen
+    m.fit()
+    g.sheet.marks.push(move m)
+    g.sheet.edited = true
+    if chosen { g.aim() }
+}
+
+/// Adds a mark in place of whatever was chosen, as an edit of its own.
+fn Page.insert(mut g: Page, move m: Mark, what: str) needs { ui.Gtk } {
+    g.settle(true)
+    g.step(what)
+    g.choose_none()
+    g.area = .None
+    g.add(move m, true)
+}
+
+fn Page.copy_marks(mut g: Page) {
+    g.clip = [m.clone() for m in g.sheet.marks if m.chosen]
+    g.pasted.clear()
+}
+
+fn Page.delete_marks(mut g: Page) {
+    if g.count() == 0 { return }
+    g.step("delete annotations")
+    g.area = .None
+    g.sheet.marks.retain { m => !m.chosen }
+    g.aim()
+}
+
+fn Page.duplicate(mut g: Page) needs { ui.Gtk } {
+    let from = [m.clone() for m in g.sheet.marks if m.chosen]
+    let _ = g.put(move from, "duplicate annotations")
+}
+
+/// Pastes a step down and to the right of the last paste while that is still
+/// there, so repeating it does not pile copies up.
+fn Page.paste(mut g: Page) needs { ui.Gtk } {
+    let last = [m.clone() for m in g.sheet.marks if g.pasted.contains(m.id)]
+    let from = if !g.pasted.is_empty() && last.len() == g.clip.len() { last } else { g.clip.clone() }
+    g.pasted = g.put(move from, "paste annotations")
+}
+
+priv fn Page.put(mut g: Page, move from: Vec<Mark>, what: str) -> Vec<u64> needs { ui.Gtk } {
+    let ids: Vec<u64> = []
+    if from.is_empty() { return ids }
+    g.settle(true)
+    g.step(what)
+    g.choose_none()
+    g.area = .None
+    for m in from {
+        let copy = m.clone()
+        copy.move_by(8.0, 8.0)
+        ids.push(g.sheet.next)
+        g.add(move copy, true)
+    }
+    ids
+}
+
+fn Page.reset_marks(mut g: Page) {
+    g.step("reset annotations")
+    g.sheet.marks.clear()
+    g.aim()
+}
+
+/// Cuts the page down to a rectangle. Marks outside it go, and so does the one
+/// it was drawn with. False when the rectangle is too small, with no step.
+fn Page.crop(mut g: Page, to: Area, drawn: Option<u64>) -> bool needs { ui.Gtk } {
+    let .Some(at) = to.patch(g.whole()) else { return false }
+    let cut = at.area()
+    let part = g.pixels().crop(at.x, at.y, at.w, at.h)
+    g.settle(true)
+    g.step("crop")
+    let marks: Vec<Mark> = []
+    for m in g.sheet.marks {
+        if drawn == .Some(m.id) || !m.bounds.meets(cut) { continue }
+        let kept = m.clone()
+        kept.chosen = false
+        if m.shape is .Paste(p) {
+            let .Some(cropped) = g.crop_paste(p, cut) else { continue }
+            kept.shape = .Paste(cropped)
+        }
+        kept.move_by(-cut.x, -cut.y)
+        kept.fit()
+        marks.push(move kept)
+    }
+    g.sheet.marks = move marks
+    g.sheet.lights = [Light { area: l.area.cut(cut).by(-cut.x, -cut.y), ..l } for l in g.sheet.lights if !l.area.cut(cut).is_empty()]
+    g.sheet.photo = g.album.add(move part)
+    g.area = .None
+    g.aim()
+    true
+}
+
+priv fn Page.crop_paste(mut g: Page, p: Paste, cut: Area) -> Option<Paste> {
+    let seen = p.area.cut(cut)
+    if seen.is_empty() { return .None }
+    if seen == p.area { return .Some(p) }
+    let i = g.album.slot(p.photo)
+    let (w, h) = (g.album.photos[i].pixels.w, g.album.photos[i].pixels.h)
+    let sx = w.to_f64() / p.area.w
+    let sy = h.to_f64() / p.area.h
+    let x = std.num.min(((seen.x - p.area.x) * sx).floor().to_u64(), w - 1)
+    let y = std.num.min(((seen.y - p.area.y) * sy).floor().to_u64(), h - 1)
+    let right = std.num.clamp(((seen.right() - p.area.x) * sx).ceil().to_u64(), x + 1, w)
+    let bottom = std.num.clamp(((seen.bottom() - p.area.y) * sy).ceil().to_u64(), y + 1, h)
+    let part = g.album.photos[i].pixels.crop(x, y, right - x, bottom - y)
+    .Some(Paste { photo: g.album.add(move part), area: seen })
+}
+
+/// Blurs or erases the picked area, which stays picked to do it again.
+fn Page.hide(mut g: Page, erase: bool) -> bool {
+    let .Some(area) = g.area else { return false }
+    let .Some(at) = area.patch(g.whole()) else { return false }
+    let copy = g.pixels().to_owned()
+    if erase { wipe(mut copy, at) } else { blur(mut copy, at) }
+    g.step(if erase { "erase region" } else { "blur region" })
+    g.sheet.photo = g.album.add(move copy)
+    true
+}
+
+fn Page.light_up(mut g: Page, area: Area) -> bool {
+    let a = area.ordered().cut(g.whole())
+    if a.w < 4.0 || a.h < 4.0 { return false }
+    g.step("spotlight")
+    let s = g.styles.of(.Light)
+    g.sheet.lights.push(Light { area: a, edge: s.color, width: s.width, round: s.round })
+    g.light = .Some(g.sheet.lights.len() - 1)
+    g.panel = .Some(.Light)
+    true
+}
+
+/// How a mark looks now, in the terms of its kind's style.
+fn Mark.style(m: Mark) -> Style {
+    let s = Style { color: m.color, width: m.width }
+    match m.shape {
+        .Arrow(a) => Style { dash: a.dash, ..s }
+        .Frame(f) => Style { dash: f.dash, round: f.round, filled: f.filled, ..s }
+        .Words(w) => Style { width: w.size, side: w.side, sketch: w.sketch, ..s }
+        _ => s
+    }
+}
+
+fn Mark.wear(mut m: Mark, s: Style) needs { ui.Gtk } {
+    m.color = s.color
+    if !(m.shape is .Words(_)) { m.width = s.width }
+    match m.shape {
+        .Arrow(a) => m.shape = .Arrow(Arrow { dash: s.dash, ..a })
+        .Frame(f) => m.shape = .Frame(Frame { dash: s.dash, round: s.round, filled: s.filled, ..f })
+        .Words(w) => m.shape = .Words(Words { at: w.at, text: w.text.clone(), size: s.width, side: s.side, sketch: s.sketch })
+        _ => {}
+    }
+    m.fit()
+}
+
+/// The style a panel shows: that of what is chosen, or else of what comes next.
+fn Page.style(g: Page, k: Kind) -> Style {
+    if g.only() is .Some(i) && g.sheet.marks[i].kind() == .Some(k) { return g.sheet.marks[i].style() }
+    if k == .Light && g.light is .Some(i) && i < g.sheet.lights.len() {
+        let l = g.sheet.lights[i]
+        return Style { color: l.edge, width: l.width, round: l.round }
+    }
+    g.styles.of(k)
+}
+
+/// Changes how what is chosen looks, and how the next one will. Successive
+/// changes to the same thing are one step of history. `typing` leaves chosen
+/// text alone, since the text being typed follows the style by itself.
+fn Page.restyle(mut g: Page, k: Kind, typing: bool, change: Style -> Style) -> bool needs { ui.Gtk } {
+    let kept = g.styles.set(k, change(g.styles.of(k)))
+    if k == .Light {
+        if g.light is .Some(i) && i < g.sheet.lights.len() {
+            let now = g.style(k)
+            let s = change(now)
+            if s != now {
+                g.touch()
+                g.sheet.lights[i] = Light { area: g.sheet.lights[i].area, edge: s.color, width: s.width, round: s.round }
+            }
+        }
+    } else if !typing && g.only() is .Some(i) && g.sheet.marks[i].kind() == .Some(k) {
+        let now = g.sheet.marks[i].style()
+        let s = change(now)
+        if s != now {
+            g.touch()
+            g.sheet.marks[i].wear(s)
+        }
+    }
+    kept
+}
+
+priv fn Page.touch(mut g: Page) {
+    if g.held is .None { g.redo.clear() }
+    g.hold("edit annotations")
+    g.sheet.edited = true
+}

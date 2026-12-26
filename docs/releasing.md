@@ -70,7 +70,7 @@ binary is not executable.
 
 The payload includes:
 
-- `shaula`, overlay, Preview, Settings, crop, portal screenshot, and
+- `shaula`, overlay, Preview, Settings, launcher, portal screenshot, and
   shortcut-provider executables;
 - the desktop entry with direct capture and Settings actions;
 - fixed-size and scalable application icons;
@@ -146,7 +146,7 @@ startup remains independent from shortcut choice state.
 
 ### Global shortcuts
 
-`src/shortcuts/` owns generic enable, disable, status, and repair operations for
+`src/core/shortcuts.blood` owns generic enable, disable, status, and repair operations for
 Settings and CLI setup. The XDG Desktop Portal GlobalShortcuts adapter is
 preferred. It is considered usable only after a live provider completes session
 creation, binds the four actions, lists the approved mappings, and subscribes to

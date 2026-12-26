@@ -1,0 +1,47 @@
+namespace shaula
+
+priv const REQUEST: str = "org.freedesktop.portal.Request"
+priv const BRIEF: u64 = 3_000_000_000
+
+/// Tells the portal this connection is the application in `shaula.desktop`.
+/// Without it GNOME refuses global shortcuts, and permission to capture would
+/// belong to whichever terminal started Shaula. It must come before any other
+/// portal call. Portals before 1.20 lack it, so a failure changes nothing.
+pub fn Bus.introduce(mut b: Bus) needs { Sys } {
+    let _ = try b.call(PORTAL, PORTAL_PATH, "org.freedesktop.host.portal.Registry", "Register", [.Str("shaula"), dict([])], BRIEF)
+}
+
+/// Starts a portal method that answers later, with the user's decision.
+/// Returns the path whose `Response` signal carries it. The signal is watched
+/// before the call, because it can arrive before the call returns.
+pub fn Bus.request(mut b: Bus, interface: str, member: str, first: Vec<Val>, options: Vec<(str, Val)>) -> str needs { Sys } fails { BusError } {
+    let token = "shaula_${std.sys.Clock.now()}"
+    let me = (b.name.strip_prefix(":") ?? b.name.clone()).replace(".", "_")
+    let expected = "$PORTAL_PATH/request/$me/$token"
+    b.watch("type='signal',interface='$REQUEST',path='$expected'")?
+    let all = options.clone()
+    all.push(("handle_token", .Str(token)))
+    let body = first.clone()
+    body.push(dict(all))
+    let m = b.call(PORTAL, PORTAL_PATH, interface, member, body, 5_000_000_000)?
+    let given = if m.body.is_empty() { "" } else { m.body[0].text() ?? "" }
+    if given.is_empty() || given == expected { return expected }
+    b.watch("type='signal',interface='$REQUEST',path='$given'")?
+    given
+}
+
+/// What `m` answers to the request at `path`: 0 for done, 1 for cancelled by
+/// the user, more for failed, with the results. `.None` for other messages.
+pub fn Message.response(m: Message, path: str) -> Option<(u32, Val)> {
+    if !(m.kind is .Signal) || m.member != "Response" || m.path != path || m.body.len() < 2 { return .None }
+    .Some((m.body[0].count() ?? 2, m.body[1].clone()))
+}
+
+/// Withdraws a request nobody answered, so its dialog goes away.
+pub fn Bus.withdraw(mut b: Bus, path: str) needs { Sys } { let _ = try b.call(PORTAL, path, REQUEST, "Close", [], 1_000_000_000) }
+
+/// How long to wait for the user, from a variable in milliseconds.
+pub fn patience(name: str) -> u64 needs { std.sys.Env } {
+    let ms = number(name, 4294967295, 120000)
+    (if ms == 0 { 120000 } else { ms }) * 1_000_000
+}

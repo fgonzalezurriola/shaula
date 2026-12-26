@@ -1,0 +1,362 @@
+namespace shaula.cli
+
+fn errors(args: Vec<str>) needs { Host } fails { Stop } {
+    if args.len() != 2 || args[0] != "list" || args[1] != "--json" { fail usage("errors list", "usage: shaula errors list --json") }
+    let rows = [shaula.Obj.new()
+        .text("code", f.code)
+        .text("message", f.message)
+        .bool("retryable", f.retryable)
+        .text("class", f.class.token())
+        .text("action", f.recovery.token())
+        .int("exit_code", f.exit.to_i64())
+        .end() for f in shaula.faults()]
+    answer("errors list", shaula.Obj.new().raw("errors", shaula.array(rows)).end(), [])
+}
+
+/// Runs one of Shaula's windows and waits until it closes.
+fn open_window(command: str, message: str, env: str, name: str, more: Vec<str>) needs { Host } fails { Stop } {
+    let argv: Vec<str> = [shaula.helper(env, name)]
+    for a in more { argv.push(a.clone()) }
+    if shaula.run_quiet(argv) != .Some(0) { fail stop(command, "ERR_SETTINGS_UNAVAILABLE", message) }
+}
+
+fn launch(args: Vec<str>) needs { Host } fails { Stop } {
+    if !args.is_empty() { fail usage("launch", "usage: shaula launch") }
+    open_window("launch", "launcher helper is unavailable", "SHAULA_LAUNCHER_HELPER_BIN", "shaula-launcher", [shaula.self_path() ?? "shaula"])?
+}
+
+/// Without flags this opens Settings; `--json` tells agents how to use the CLI.
+fn settings(args: Vec<str>) needs { Host } fails { Stop } {
+    if args.len() == 1 && args[0] == "--json" { answer("settings", discovery(), []); return }
+    let setup = args.len() == 1 && args[0] == "--setup"
+    if !args.is_empty() && !setup { fail usage("settings", "usage: shaula settings [--json|--setup]") }
+    open_window("settings", "settings helper is unavailable", "SHAULA_SETTINGS_HELPER_BIN", "shaula-settings", if setup { ["--setup"] } else { [] })?
+}
+
+/// Advertised captures never wait for a person or change the desktop.
+/// `capture_area` opens a picker, so it lists each opt-out instead.
+fn discovery() -> str {
+    let quiet = "--json --headless"
+    let picker = "--json --no-preview --no-copy --no-save --no-notify"
+    shaula.Obj.new()
+        .text("purpose", "shaula_agent_discovery")
+        .text("human_ui", "shaula settings")
+        .raw("privacy", shaula.Obj.new()
+            .bool("explore_captures_pixels", false)
+            .bool("capture_captures_pixels", true)
+            .bool("window_titles_may_be_sensitive", true)
+            .bool("screenshots_stay_local_by_default", true)
+            .end())
+        .texts("recommended_flow", [
+            "shaula settings --json", "shaula doctor --json", "shaula shortcuts status --json", "shaula capabilities list --json"
+            "shaula explore --json --brief", "shaula capture fullscreen $quiet"
+        ])
+        .raw("commands", shaula.Obj.new()
+            .text("help", "shaula --help")
+            .text("skills", "shaula --skills")
+            .text("discover", "shaula settings --json")
+            .text("health", "shaula doctor --json")
+            .text("capabilities", "shaula capabilities list --json")
+            .text("shortcut_status", "shaula shortcuts status --json")
+            .text("desktop_inventory", "shaula explore --json [--brief]")
+            .text("capture_current_output", "shaula capture fullscreen $quiet")
+            .text("capture_output", "shaula capture fullscreen --output-name <OUTPUT> $quiet")
+            .text("capture_region", "shaula capture area --geometry \"X,Y WxH\" $quiet")
+            .text("capture_all_outputs", "shaula capture all-screens $quiet")
+            .text("capture_area", "shaula capture area $picker")
+            .text("open_settings_ui", "shaula settings")
+            .end())
+        .raw("json_contract", shaula.Obj.new()
+            .text("success_path", ".result")
+            .text("error_code_path", ".error.code")
+            .text("warnings_path", ".warnings")
+            .text("capture_path", ".result.path // .path")
+            .text("recommended_capture_path", ".result.recommended_capture")
+            .end())
+        .end()
+}
+
+fn directory(args: Vec<str>) needs { Host } fails { Stop } {
+    if args.is_empty() || args[0] != "screenshots" { fail usage("directory", "usage: shaula directory screenshots [--open] [--json]") }
+    let name = "directory screenshots"
+    let open = false
+    let json = false
+    for a in args.view_of()[1..args.len()] {
+        if a == "--open" { open = true } else if a == "--json" { json = true } else { fail usage(name, "unsupported flag") }
+    }
+    let dir = shaula.save_dir(shaula.config_or_default().save_folder, true) ?? { fail stop(name, "ERR_OUTPUT_PATH_INVALID", "screenshot directory is not writable") }
+    if open && shaula.run_quiet(["xdg-open", dir.clone()]) != .Some(0) { fail stop(name, "ERR_OUTPUT_PATH_INVALID", "could not open screenshot directory") }
+    if json { answer(name, shaula.Obj.new().text("target", "screenshots").text("path", dir).bool("opened", open).end(), []) }
+}
+
+fn history(args: Vec<str>) needs { Host } fails { Stop } {
+    if args.len() < 2 { fail usage("history", "usage: shaula history <list|show> --json") }
+    let show = args[0] == "show"
+    if !show && args[0] != "list" { fail usage("history", "unsupported history subcommand") }
+    let name = "history ${args[0]}"
+    let json = false
+    let id: Option<str> = .None
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] == "--json" { json = true }
+        else if show && args[i] == "--id" {
+            i += 1
+            if i >= args.len() { fail usage(name, "--id requires an entry id") }
+            id = .Some(args[i].clone())
+        } else { fail usage(name, "unsupported flag") }
+        i += 1
+    }
+    if !json { fail usage(name, "--json is required") }
+    let past = shaula.past_captures()
+    let rows = [past[n].json(n + 1) for n in 0..past.len()]
+    if !show { answer(name, shaula.Obj.new().raw("entries", shaula.array(rows)).end(), []); return }
+    let .Some(wanted) = id else { fail usage(name, "--id is required") }
+    // Ids are places in the list, newest first, so they move with each capture.
+    let at: Option<u32> = if wanted == "latest" { .Some(1) } else { shaula.size32(wanted) }
+    let n = (at ?? 0).to_u64()
+    if n == 0 || n > rows.len() { fail stop(name, "ERR_HISTORY_ENTRY_NOT_FOUND", "history entry was not found") }
+    answer(name, shaula.Obj.new().text("id", wanted).raw("entry", rows[n - 1]).end(), [])
+}
+
+/// A clipboard tool that is missing or cannot start is always
+/// ERR_CLIPBOARD_UNAVAILABLE; other failures use the code of the operation.
+fn no_copy(command: str, code: str, message: str, why: shaula.NoCopy) -> Stop {
+    let details = shaula.Obj.new().text("provider_status", why.token()).end()
+    if why is .Unavailable { stop_with(command, "ERR_CLIPBOARD_UNAVAILABLE", "clipboard backend is unavailable", details) }
+    else { stop_with(command, code, message, details) }
+}
+
+fn clipboard(args: Vec<str>) needs { Host } fails { Stop } {
+    if args.len() < 2 { fail usage("clipboard", "usage: shaula clipboard <copy-image|copy-text|import-image> --json") }
+    let json = false
+    let input: Option<str> = .None
+    let output: Option<str> = .None
+    let text: Option<str> = .None
+    let i: u64 = 1
+    while i < args.len() {
+        let more = i + 1 < args.len()
+        if args[i] == "--json" { json = true; i += 1; continue }
+        if args[i] == "--input" && more { input = .Some(args[i + 1].clone()) }
+        else if args[i] == "--output" && more { output = .Some(args[i + 1].clone()) }
+        else if args[i] == "--text" && more { text = .Some(args[i + 1].clone()) }
+        else { fail usage("clipboard", "unsupported flag") }
+        i += 2
+    }
+    if !json { fail usage("clipboard", "--json is required") }
+    match args[0] {
+        "copy-image" => copy_image(input)?
+        "copy-text" => copy_text(text, input)?
+        "import-image" => import_image(output)?
+        _ => { fail usage("clipboard", "unsupported clipboard subcommand") }
+    }
+}
+
+fn copy_image(input: Option<str>) needs { Host } fails { Stop } {
+    let name = "clipboard copy-image"
+    let .Some(path) = input else { fail usage(name, "--input is required") }
+    if (try shaula.copy_png(path)) is .Err(why) { fail no_copy(name, "ERR_CLIPBOARD_COPY_FAILED", "clipboard image copy failed", why) }
+    answer(name, shaula.Obj.new().text("input", path).bool("copied", true).text("provider", "shaula").end(), [])
+}
+
+fn copy_text(text: Option<str>, input: Option<str>) needs { Host } fails { Stop } {
+    let name = "clipboard copy-text"
+    if (text is .Some(_)) == (input is .Some(_)) { fail usage(name, "exactly one of --text or --input is required") }
+    let what = text.clone() ?? ""
+    if input is .Some(path) {
+        what = std.sys.Fs.read_text(path) ?? ""
+        if what.is_empty() { fail stop_with(name, "ERR_CLIPBOARD_COPY_FAILED", "clipboard text copy failed", r#"{"input":"unreadable"}"#) }
+    }
+    if (try shaula.copy_text(what)) is .Err(why) { fail no_copy(name, "ERR_CLIPBOARD_COPY_FAILED", "clipboard text copy failed", why) }
+    answer(name, shaula.Obj.new().bool("copied", true).int("bytes", what.len().to_i64()).text("provider", "shaula").end(), [])
+}
+
+/// Without `--output` the image is a temporary capture, so it goes where those
+/// go and gets cleaned up with them.
+fn import_image(output: Option<str>) needs { Host } fails { Stop } {
+    let name = "clipboard import-image"
+    let path = output.clone() ?? temporary("imported-{datetime}") ?? {
+        fail stop_with(name, "ERR_CLIPBOARD_IMPORT_INVALID", "clipboard image import failed", r#"{"output":"unavailable"}"#)
+    }
+    if (try shaula.paste_png(path)) is .Err(why) { fail no_copy(name, "ERR_CLIPBOARD_IMPORT_INVALID", "clipboard image import failed", why) }
+    answer(name, shaula.Obj.new().text("path", path).end(), [])
+}
+
+fn temporary(template: str) -> Option<str> needs { Host } {
+    let dir = shaula.session_dir("captures", 0o755) ?? { return .None }
+    (try shaula.unique_path(dir, template)).ok()
+}
+
+fn shortcuts(args: Vec<str>) needs { Host } fails { Stop } {
+    if args.len() < 2 { fail usage("shortcuts", "usage: shaula shortcuts <status|enable|disable|repair|decline> --json") }
+    let json = false
+    let ask = shaula.Ask {}
+    for a in args.view_of()[1..args.len()] {
+        match a {
+            "--json" => { json = true }
+            "--force" => { ask.force = true }
+            "--dry-run" => { ask.dry = true }
+            _ => { fail usage("shortcuts", "unsupported shortcuts flag") }
+        }
+    }
+    if !json { fail usage("shortcuts", "--json is required") }
+    let s = match args[0] {
+        "status" => shaula.shortcuts()
+        "enable" => shaula.enable_shortcuts(ask)
+        "disable" => shaula.disable_shortcuts(ask)
+        "decline" => shaula.disable_shortcuts(ask)
+        "repair" => shaula.repair_shortcuts(ask)
+        _ => { fail usage("shortcuts", "unsupported shortcuts operation") }
+    }
+    let name = "shortcuts ${args[0]}"
+    if s.problem is .Some(_) { fail Stop { command: name, why: s.refused() } }
+    answer(name, s.json(), [])
+}
+
+/// `shaula config`: every subcommand works on the stored settings with the
+/// given flags on top, so previews need no save.
+fn config(args: Vec<str>) needs { Host } fails { Stop } {
+    if args.len() < 2 { fail usage("config", "usage: shaula config <show|init|save|niri-window-rule|niri-install> --json") }
+    let name = "config ${args[0]}"
+    let path = shaula.config_path()
+    let loaded = try { shaula.load_config(path)? } catch { shaula.Refused { code, message, .. } => { fail stop(name, code, message) } }
+    let c = loaded.config.clone()
+    let json = false
+    let dry = false
+    let force = false
+    let apply = false
+    let changed = false
+    let kdl = ""
+    let i: u64 = 1
+    while i < args.len() {
+        match args[i] {
+            "--json" => { json = true }
+            "--dry-run" => { dry = true }
+            "--force" => { force = true }
+            "--apply-niri" => { apply = true }
+            _ => {
+                if i + 1 >= args.len() { fail usage(name, "unsupported flag") }
+                if args[i] == "--path" { kdl = args[i + 1].clone() }
+                else if c.set_flag(args[i], args[i + 1]) { changed = true }
+                else { fail usage(name, "unsupported flag") }
+                i += 1
+            }
+        }
+        i += 1
+    }
+    if !json { fail usage(name, "--json is required") }
+    let shown = path.clone() ?? ""
+    match args[0] {
+        "show" => answer(name, shaula.Obj.new().text("path", shown).bool("loaded", loaded.found).raw("config", c.json()).end(), [])
+        "init" => {
+            let .Some(at) = path else { fail stop(name, "ERR_CONFIG_UNREADABLE", "configuration path could not be resolved") }
+            let fresh = force || !shaula.exists(at)
+            if fresh && !dry && (try shaula.save_config(at, c)) is .Err(_) { fail stop(name, "ERR_CONFIG_UNREADABLE", "configuration file could not be created") }
+            answer(name, shaula.Obj.new().text("path", at).bool("created", fresh).bool("changed", fresh).bool("dry_run", dry).end(), [])
+        }
+        "save" => {
+            if !changed { fail usage(name, "config save requires at least one setting flag") }
+            if !c.valid() { fail stop_with(name, "ERR_CLI_USAGE", "skip preview requires copy or save", r#"{"field":"capture.after"}"#) }
+            if !dry && (try shaula.save_config(shown, c)) is .Err(_) { fail stop(name, "ERR_CONFIG_UNREADABLE", "configuration file is unreadable") }
+            if apply { let _ = install_rule(name, kdl, c, dry)? }
+            answer(name, shaula.Obj.new().text("path", shown).bool("saved", true).bool("changed", true).bool("dry_run", dry).bool("niri_applied", apply).end(), [])
+        }
+        "niri-window-rule" => answer(name, shaula.Obj.new()
+            .text("path", shown)
+            .bool("loaded", loaded.found)
+            .text("target", "preview")
+            .text("app_id", shaula.PREVIEW_ID)
+            .text("title", shaula.PREVIEW_TITLE)
+            .text("kdl", c.niri_rule())
+            .end(), [])
+        "niri-install" => {
+            let b = install_rule(name, kdl, c, dry)?
+            answer(name, shaula.Obj.new()
+                .text("path", b.path)
+                .maybe("backup_path", b.backup)
+                .bool("installed", b.installed)
+                .bool("replaced", b.replaced)
+                .bool("changed", b.changed)
+                .bool("dry_run", dry)
+                .end(), [])
+        }
+        _ => { fail usage("config", "unsupported config subcommand") }
+    }
+}
+
+fn install_rule(name: str, kdl: str, c: shaula.Config, dry: bool) -> shaula.Block needs { Host } fails { Stop } {
+    try { shaula.install_block(kdl, .PreviewRule, c.niri_rule(), dry)? } catch {
+        shaula.Refused { code, .. } => {
+            if code == "ERR_CONFIG_INVALID" { fail stop(name, code, "invalid Niri configuration managed block") }
+            fail stop(name, "ERR_CONFIG_UNREADABLE", "Niri configuration path could not be resolved")
+        }
+    }
+}
+
+/// How a run of Preview ended.
+enum Shown { Closed { got: shaula.Previewed }, BadInput, Unavailable, Garbled }
+
+/// Opens Preview on `path` and waits until its window closes.
+fn show_preview(path: str, c: shaula.Config, copy_on_accept: bool) -> Shown needs { Host } {
+    let env = c.preview_vars()
+    env.push(("SHAULA_BIN", shaula.self_path() ?? "shaula"))
+    env.push(("SHAULA_PREVIEW_COPY_ON_ACCEPT", if copy_on_accept { "1" } else { "0" }))
+    let .Some(ran) = shaula.run_with([shaula.helper("SHAULA_PREVIEW_HELPER_BIN", "shaula-preview"), path.clone()], env) else { return .Unavailable }
+    if ran.code == 43 { return .BadInput }
+    if ran.code != 0 { return .Unavailable }
+    match shaula.parse_previewed(ran.out) {
+        .Some(p) => .Closed(p.clone())
+        .None => .Garbled
+    }
+}
+
+fn preview(args: Vec<str>) needs { Host } fails { Stop } {
+    if args.len() != 2 || args[1] != "--json" { fail usage("preview", "usage: shaula preview <file> --json") }
+    if !shaula.is_file(args[0]) { fail stop("preview", "ERR_PREVIEW_INPUT_INVALID", "preview input image is not readable") }
+    match show_preview(args[0], shaula.config_or_default(), false) {
+        .Closed(p) => answer("preview", shaula.Obj.new()
+            .text("path", args[0])
+            .bool("closed", p.closed)
+            .text("action", p.action)
+            .bool("copied", p.copied)
+            .bool("saved", p.saved)
+            .maybe("saved_path", p.saved_path)
+            .end(), [])
+        .BadInput => fail stop("preview", "ERR_PREVIEW_INPUT_INVALID", "preview input image is invalid")
+        .Unavailable => fail stop("preview", "ERR_PREVIEW_UNAVAILABLE", "preview helper is unavailable")
+        .Garbled => fail stop("preview", "ERR_PREVIEW_RESULT_INVALID", "preview helper did not emit valid result JSON")
+    }
+}
+
+const SAVED: str = "Saved to screenshots folder."
+
+/// `shaula notify`: a test for people and two entry points Shaula calls itself.
+fn notify(args: Vec<str>) needs { Host } fails { Stop } {
+    let what = if args.is_empty() { "" } else { args[0].clone() }
+    if what == "__saved-action-listener" && args.len() >= 2 {
+        let image: Option<str> = if args.len() >= 3 { .Some(args[2].clone()) } else { .None }
+        let note = shaula.Note { summary: "Screenshot captured", body: SAVED, image, ms: 6000, reveals: true }
+        let chosen = note.show() ?? ""
+        if chosen == "default" || chosen == "show-in-folder" || chosen == "reveal-file" { shaula.reveal(shaula.absolute(args[1])) }
+        return
+    }
+    if what == "reveal-file" && args.len() >= 2 { shaula.reveal(shaula.absolute(args[1])); return }
+    let name = "notify test"
+    if what != "test" { fail usage(name, "usage: shaula notify test [--kind copied|saved|error]") }
+    let kind = "copied"
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] != "--kind" { fail usage(name, "unsupported flag") }
+        if i + 1 >= args.len() { fail usage(name, "--kind requires copied, saved, or error") }
+        kind = args[i + 1].clone()
+        if kind != "copied" && kind != "saved" && kind != "error" { fail usage(name, "--kind must be copied, saved, or error") }
+        i += 2
+    }
+    let note = match kind {
+        "saved" => shaula.Note { summary: "Screenshot captured", body: SAVED, image: .Some("/tmp/shaula-notify-test.png"), ms: 6000 }
+        "error" => shaula.Note { summary: "Could not copy screenshot", body: "Copy failed", ms: 5000, transient: false }
+        _ => shaula.Note { summary: "Screenshot captured", body: "You can paste the image from the clipboard." }
+    }
+    let shown = note.show() is .Some(_)
+    shaula.say(envelope(name, shown).raw("result", shaula.Obj.new().text("kind", kind).bool("delivered", shown).end()).texts("warnings", []).end())
+    shaula.say("\n")
+}

@@ -4,7 +4,7 @@ See [spec/requirements.md](requirements.md) for product direction and [spec/perf
 
 ## Executive Technical Summary
 
-Shaula is a machine-first Wayland screenshot tool written in C, with Niri as its primary native integration environment and a generic Screenshot-portal route for other desktops. The product direction lives in [spec/requirements.md](requirements.md); this file keeps the implementation contracts that make the product deterministic, low-latency, and easy to automate.
+Shaula is a machine-first Wayland screenshot tool written in Blood, with Niri as its primary native integration environment and a generic Screenshot-portal route for other desktops. The product direction lives in [spec/requirements.md](requirements.md); this file keeps the implementation contracts that make the product deterministic, low-latency, and easy to automate.
 
 ## Decision Register
 
@@ -12,7 +12,7 @@ Shaula is a machine-first Wayland screenshot tool written in C, with Niri as its
 | --- | --- | --- | --- |
 | D-001 | Universal Wayland core, Niri-first integration | Locked | Keep capture, Preview, save, and copy mandatory while optimizing native integration for Niri. |
 | D-002 | Agent-first CLI | Locked | Guarantee machine-readability via deterministic JSON contracts and error tokens. |
-| D-003 | Meson + C11 toolchain | Locked | Single maintained build path with deterministic behavior and error handling. |
+| D-003 | Meson + pinned Blood toolchain | Experiment ([ADR-0007](../docs/adr/0007-rewrite-in-blood.md)) | Single maintained build path with deterministic behavior and error handling. |
 | D-004 | Hot-path isolation | Locked | Keep capture separate from non-essential work such as preview, history, and exports. |
 | D-005 | Direct command orchestration | Locked | Keep capture startup simple and fast: the CLI owns orchestration and delegates only bounded work to short-lived helpers. |
 | D-006 | Deterministic error taxonomy | Locked | Map every failure to specific `ERR_*` tokens and recovery actions. |
@@ -73,7 +73,7 @@ See [spec/performance.md](performance.md) for the numeric targets. The only cont
 | :--- | :--- | :--- | :--- |
 | R-001 | `wlr-screencopy` deprecation | Medium | Keep the migration path to `ext-image-copy-capture-v1` visible. |
 | R-002 | Niri IPC breaking changes | High | Stable capability probing plus versioned internal IPC. |
-| R-003 | Compiler/build-tool drift | Low | Exercise supported GCC/Clang and Meson configurations in the build matrix. |
+| R-003 | Compiler/build-tool drift | High | Pin the Blood version in `workspace.blood` and its archives by hash; Blood is still before 0.1. |
 | R-004 | Portal latency | Low | Use fallback-only paths and keep direct Niri capture primary. |
 | R-005 | Fractional-scale coordinate drift | Medium | Normalize logical selection geometry before physical pixel edits and verify fixtures/manual Niri behavior. |
 | R-006 | Overlay/capture timing on Wayland | Medium | Keep overlay helpers off the post-capture critical path and manually verify live/frozen captures on Niri. |

@@ -1,0 +1,130 @@
+namespace shaula.preview
+
+/// Any image the desktop can read, with 3 channels, or 4 when it has alpha.
+fn load_image(file: [u8]) -> Option<shaula.Picture> needs { ui.Gtk } {
+    if shaula.read_picture(file) is .Some(p) { return .Some(p.coloured()) }
+    let .Some((w, h, data)) = ui.decode(file) else { return .None }
+    let p = shaula.Picture { w, h, channels: 4, data: move data }
+    .Some(if p.is_opaque() { p.plain() } else { move p })
+}
+
+/// A rectangle of whole pixels that lies inside its picture.
+@derive(Copy, Eq)
+struct Patch { x: u64, y: u64, w: u64, h: u64 }
+
+/// The pixels a rectangle touches, `.None` when that is less than 4 each way.
+fn Area.patch(a: Area, image: Area) -> Option<Patch> {
+    let c = a.ordered().cut(image)
+    if c.w < 4.0 || c.h < 4.0 { return .None }
+    let x = c.x.floor().to_u64()
+    let y = c.y.floor().to_u64()
+    .Some(Patch { x, y, w: std.num.min(c.right().ceil().to_u64(), image.w.to_u64()) - x, h: std.num.min(c.bottom().ceil().to_u64(), image.h.to_u64()) - y })
+}
+
+fn Patch.area(p: Patch) -> Area { Area { x: p.x.to_f64(), y: p.y.to_f64(), w: p.w.to_f64(), h: p.h.to_f64() } }
+
+/// Replaces blocks of 12 pixels by their average, which hides text for good.
+fn blur(mut p: shaula.Picture, at: Patch) {
+    let n = p.channels
+    for row in 0..(at.h + 11) / 12 {
+        let top = at.y + row * 12
+        let bottom = std.num.min(top + 12, at.y + at.h)
+        for column in 0..(at.w + 11) / 12 {
+            let left = at.x + column * 12
+            let right = std.num.min(left + 12, at.x + at.w)
+            for c in 0..n {
+                let sum: u64 = 0
+                for y in top..bottom { for x in left..right { sum += p.data[(y * p.w + x) * n + c].to_u64() } }
+                let mean = (sum / ((bottom - top) * (right - left))).to_u8()
+                for y in top..bottom { for x in left..right { p.data[(y * p.w + x) * n + c] = mean } }
+            }
+        }
+    }
+}
+
+/// Paints the patch over with the colour around it.
+fn wipe(mut p: shaula.Picture, at: Patch) {
+    let fill = colour_around(p, at)
+    let n = p.channels
+    for y in at.y..at.y + at.h {
+        for x in at.x..at.x + at.w {
+            let i = (y * p.w + x) * n
+            for c in 0..n { p.data[i + c] = if c == 3 { 255 } else { fill[c] } }
+        }
+    }
+}
+
+/// The commonest colour of the pixels touching the patch, to 4 bits a channel,
+/// averaged within that bucket. A plain average would be muddied by whatever
+/// text or shadow crosses the edge.
+priv fn colour_around(p: shaula.Picture, at: Patch) -> [u8; 3] {
+    let counts: Vec<[u64; 4]> = Vec.filled(4096, [0, 0, 0, 0])
+    let best: u64 = 0
+    let left = at.x.saturating_sub(1)
+    let top = at.y.saturating_sub(1)
+    for y in top..std.num.min(at.y + at.h + 1, p.h) {
+        for x in left..std.num.min(at.x + at.w + 1, p.w) {
+            if x >= at.x && x < at.x + at.w && y >= at.y && y < at.y + at.h { continue }
+            let i = (y * p.w + x) * p.channels
+            let (r, g, b) = (p.data[i].to_u64(), p.data[i + 1].to_u64(), p.data[i + 2].to_u64())
+            let k = (r / 16) * 256 + (g / 16) * 16 + b / 16
+            let c = counts[k]
+            counts[k] = [c[0] + 1, c[1] + r, c[2] + g, c[3] + b]
+            if counts[k][0] > counts[best][0] { best = k }
+        }
+    }
+    let c = counts[best]
+    if c[0] == 0 { return [245, 245, 245] }
+    [(c[1] / c[0]).to_u8(), (c[2] / c[0]).to_u8(), (c[3] / c[0]).to_u8()]
+}
+
+/// Which way the Measure tool looks from the pointer.
+@derive(Copy, Eq)
+enum Look { Around, Across, Down }
+
+/// The run of similar pixels around a point: first and last, inclusive.
+@derive(Copy, Eq)
+struct Found { left: i32, top: i32, right: i32, bottom: i32 }
+
+fn Found.w(f: Found) -> i32 { f.right - f.left + 1 }
+fn Found.h(f: Found) -> i32 { f.bottom - f.top + 1 }
+
+/// Walks from a pixel until the colour changes by more than the tolerance per
+/// channel on average. `outer` then compares with the last pixel reached
+/// instead, which carries on through soft edges.
+fn find_edges(p: shaula.Picture, x: u64, y: u64, tolerance: i32, look: Look, outer: bool) -> Found {
+    let (cx, cy) = (x.to_i32(), y.to_i32())
+    let f = Found { left: cx, top: cy, right: cx, bottom: cy }
+    if look != .Down {
+        f.left = cx - reach(p, cx, cy, -1, 0, tolerance, outer)
+        f.right = cx + reach(p, cx, cy, 1, 0, tolerance, outer)
+    }
+    if look != .Across {
+        f.top = cy - reach(p, cx, cy, 0, -1, tolerance, outer)
+        f.bottom = cy + reach(p, cx, cy, 0, 1, tolerance, outer)
+    }
+    f
+}
+
+priv fn reach(p: shaula.Picture, x: i32, y: i32, dx: i32, dy: i32, tolerance: i32, outer: bool) -> i32 {
+    let (w, h) = (p.w.to_i32(), p.h.to_i32())
+    let start = index(p, x, y)
+    let again = outer
+    let n: i32 = 0
+    loop {
+        let (nx, ny) = (x + dx * (n + 1), y + dy * (n + 1))
+        if nx < 0 || ny < 0 || nx >= w || ny >= h { break n }
+        let i = index(p, nx, ny)
+        let diff: i32 = 0
+        for c in 0..p.channels { diff += (p.data[i + c].to_i32() - p.data[start + c].to_i32()).abs() }
+        if diff > tolerance * 3 {
+            if !again { break n }
+            again = false
+            start = index(p, x + dx * n, y + dy * n)
+            continue
+        }
+        n += 1
+    }
+}
+
+priv fn index(p: shaula.Picture, x: i32, y: i32) -> u64 { (y.to_u64() * p.w + x.to_u64()) * p.channels }

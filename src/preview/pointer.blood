@@ -1,0 +1,401 @@
+namespace shaula.preview
+
+/// How near the pointer must be to an edge or a handle, in screen pixels.
+const REACH: f64 = 8.0
+
+priv fn App.begin(mut a: App, job: Job, p: Spot) {
+    a.job = job
+    a.drag.from = p
+    a.drag.to = p
+    a.drag.moved = false
+}
+
+fn App.begin_pan(mut a: App) { a.begin(.Pan, at(a.view.x, a.view.y)) }
+
+/// Starts what the tool does. A press while typing only ends the text.
+fn App.begin_drag(mut a: App, s: Spot) needs { shaula.Sys, ui.Gtk, std.Unsafe } {
+    a.pointer = .Some(s)
+    a.drag = Drag { press: s }
+    if a.draft is .Some(_) {
+        a.finish_text()
+        return
+    }
+    let image = a.page.whole()
+    let p = a.view.image(s)
+    let near = p.within(image)
+    match a.tool {
+        .Hand => a.begin_pan()
+        .Select => a.press(s, p)
+        .Crop => a.begin(.Crop, near)
+        .Eraser => {
+            a.page.choose_none()
+            a.page.panel = .Some(.Eraser)
+            a.begin(.Rub, p)
+            a.rubber = Rubber { last: s }
+            a.rub(s)
+        }
+        _ => if image.has(p) { a.begin_drawing(p, near) }
+    }
+}
+
+priv fn App.begin_drawing(mut a: App, p: Spot, near: Spot) needs { ui.Gtk, std.Unsafe } {
+    match a.tool {
+        .Text => {
+            let hit = touched(a.page.sheet.marks, p, std.f64.max(4.0, REACH / a.view.zoom))
+            if hit is .Some(i) && a.page.sheet.marks[i].shape is .Words(_) { a.write_over(a.page.sheet.marks[i].id) } else { a.write_at(near, "", .None) }
+        }
+        .Measure => {
+            if a.gauge.found is .Some(f) {
+                let from = at(f.left.to_f64(), f.top.to_f64())
+                let to = at(f.right.to_f64() + 1.0, f.bottom.to_f64() + 1.0)
+                let s = a.page.styles.of(.Ruler)
+                if from.to(to) >= 3.0 { a.page.insert(Mark { id: 0, color: s.color, width: s.width, shape: .Ruler(Ruler { from, to, w: f.w(), h: f.h() }) }, "measurement") }
+            } else {
+                a.begin(.Shape, near)
+            }
+        }
+        .Pen | .Marker => {
+            a.begin(.Stroke, near)
+            a.drag.path = [near]
+        }
+        _ => {
+            if a.tool != .Frame { a.page.choose_none() }
+            a.begin(.Shape, near)
+        }
+    }
+}
+
+/// The chosen mark's handle at a point of the image.
+priv fn App.grip_at(a: App, p: Spot) -> Option<(u64, Grip)> {
+    let .Some(i) = a.page.only() else { return .None }
+    let found: Option<(u64, Grip)> = .None
+    if !a.page.whole().has(p) { return found }
+    for (g, spot) in a.page.sheet.marks[i].grips() { if p.to(spot) <= REACH / a.view.zoom { found = .Some((i, g)) } }
+    found
+}
+
+/// Whether a point of the screen is on the box around what is chosen. Only
+/// the box moves it, so what lies inside can still be picked.
+priv fn App.on_box(a: App, s: Spot) -> bool {
+    let box = match a.page.only() {
+        .Some(i) => {
+            let m = a.page.sheet.marks[i]
+            m.outline().grown(if m.shape is .Frame(_) { std.f64.max(3.0 / a.view.zoom, 1.0) } else { 2.0 })
+        }
+        .None => {
+            let .Some(all) = chosen_area(a.page.sheet.marks) else { return false }
+            all.grown(2.0)
+        }
+    }
+    let on = between(a.view.screen(at(box.x, box.y)), a.view.screen(at(box.right(), box.bottom())))
+    on.grown(REACH).has(s) && !(s.x > on.x + REACH && s.x < on.right() - REACH && s.y > on.y + REACH && s.y < on.bottom() - REACH)
+}
+
+priv fn App.mark_at(a: App, p: Spot) -> Option<u64> {
+    if !a.page.whole().has(p) { return .None }
+    touched(a.page.sheet.marks, p, std.f64.max(4.0, REACH / a.view.zoom))
+}
+
+/// A press with the Select tool: on a handle it resizes, on a mark or the box
+/// it moves, elsewhere it starts a selection. Shift adds and takes away.
+priv fn App.press(mut a: App, s: Spot, p: Spot) needs { ui.Gtk } {
+    let shift = ui.held() & ui.SHIFT != 0
+    a.page.area = .None
+    let grip = a.grip_at(p)
+    if grip is .None && !shift && a.on_box(s) {
+        a.grab(p)
+        return
+    }
+    let hit: Option<u64> = if grip is .Some((i, _)) { .Some(i) } else { a.mark_at(p) }
+    let .Some(i) = hit else {
+        a.page.choose_none()
+        if a.page.whole().has(p) { a.begin(.Region, p) }
+        return
+    }
+    let id = a.page.sheet.marks[i].id
+    if shift {
+        a.page.choose { m => m.chosen != (m.id == id) }
+        return
+    }
+    if a.page.sheet.marks[i].chosen && a.page.count() > 1 {
+        a.drag.lone = .Some(id)
+    } else {
+        a.drag.rewrite = a.page.sheet.marks[i].chosen && a.page.sheet.marks[i].shape is .Words(_)
+        a.page.choose { m => m.id == id }
+    }
+    let .Some((_, g)) = grip else {
+        a.grab(p)
+        return
+    }
+    a.page.hold("resize annotation")
+    a.begin(.Resize, p)
+    a.drag.grip = g
+    a.drag.was = .Some(a.page.sheet.marks[i].clone())
+}
+
+priv fn App.grab(mut a: App, p: Spot) {
+    a.page.hold("move annotations")
+    a.begin(.Move, p)
+}
+
+priv fn strayed(a: Spot, b: Spot) -> bool { (a.x - b.x).abs() > 0.5 || (a.y - b.y).abs() > 0.5 }
+
+/// The drag has reached a point of the screen.
+fn App.follow(mut a: App, s: Spot) needs { ui.Gtk } {
+    a.pointer = .Some(s)
+    let raw = a.view.image(s)
+    let near = raw.within(a.page.whole())
+    match a.job {
+        .Idle | .Write => {}
+        .Pan => {
+            a.view.fit = false
+            a.view.x = a.drag.from.x + s.x - a.drag.press.x
+            a.view.y = a.drag.from.y + s.y - a.drag.press.y
+        }
+        .Move => if a.drag.moved || strayed(raw, a.drag.from) {
+            for i in 0..a.page.sheet.marks.len() {
+                if a.page.sheet.marks[i].chosen { a.page.sheet.marks[i].move_by(raw.x - a.drag.to.x, raw.y - a.drag.to.y) }
+            }
+            a.drag.moved = true
+            a.drag.to = raw
+            a.page.sheet.edited = true
+        }
+        .Resize => a.resize(near)
+        .Rub => a.rub(s)
+        .Stroke => if a.drag.to.to(near) > 0.75 {
+            a.drag.path.push(near)
+            a.drag.to = near
+        }
+        .Region => {
+            a.drag.to = near
+            let r = between(a.drag.from, near)
+            a.page.area = if r.w >= 3.0 && r.h >= 3.0 { .Some(r) } else { .None }
+        }
+        .Crop | .Shape => a.drag.to = near
+    }
+}
+
+priv fn App.resize(mut a: App, p: Spot) needs { ui.Gtk } {
+    let .Some(i) = a.page.only() else { return }
+    let .Some(was) = a.drag.was else { return }
+    a.drag.moved = strayed(p, a.drag.from)
+    if !a.drag.moved {
+        a.page.sheet.marks[i] = was.clone()
+        return
+    }
+    if was.pulled(a.drag.grip, p, a.page.whole(), 16.0 / a.view.zoom) is .Some(m) {
+        a.page.sheet.marks[i] = m.clone()
+        a.page.sheet.edited = true
+    }
+}
+
+fn App.end_drag(mut a: App, s: Spot) needs { shaula.Sys, ui.Gtk, std.Unsafe } {
+    a.follow(s)
+    let job = a.job
+    if job == .Idle || job == .Write { return }
+    a.job = .Idle
+    match job {
+        .Move | .Resize => {
+            a.page.settle(a.drag.moved)
+            if job == .Move && !a.drag.moved {
+                if a.drag.lone is .Some(id) { a.page.choose { m => m.id == id } }
+                if a.drag.rewrite && a.page.only() is .Some(i) { a.write_over(a.page.sheet.marks[i].id) }
+            }
+        }
+        .Region => if a.page.area is .Some(r) {
+            let ids = [m.id for m in a.page.sheet.marks if m.meets(r)]
+            if !ids.is_empty() { a.page.choose { m => ids.contains(m.id) } }
+        }
+        .Crop => if !a.crop(between(a.drag.from, a.drag.to), .None) { a.cancel() }
+        .Rub => {
+            a.erase()
+            a.page.panel = .Some(.Eraser)
+            a.start_fading()
+        }
+        .Shape | .Stroke => a.finish_shape()
+        _ => {}
+    }
+    // Text may have been opened for editing, and that needs its own state.
+    if a.job == .Idle { a.drag = Drag {} }
+    if !a.space_down { a.end_space() }
+}
+
+/// Cuts the image and shows the whole of the result.
+fn App.crop(mut a: App, to: Area, drawn: Option<u64>) -> bool needs { ui.Gtk } {
+    if !a.page.crop(to, drawn) { return false }
+    a.job = .Idle
+    a.tool = .Select
+    a.view.fit = true
+    true
+}
+
+/// The mark that the drag draws, once it is big enough to count.
+fn App.shape(a: App) -> Option<Mark> {
+    let .Some(k) = a.tool.kind() else { return .None }
+    let s = a.page.styles.of(k)
+    let (from, to) = (a.drag.from, a.drag.to)
+    let r = between(from, to)
+    let far = from.to(to) >= 3.0
+    let shape: Shape = match a.tool {
+        .Arrow | .Line => {
+            if !far { return .None }
+            .Arrow(Arrow { from, to, dash: s.dash, head: a.tool == .Arrow })
+        }
+        .Measure => {
+            if !far { return .None }
+            .Ruler(Ruler { from, to })
+        }
+        .Frame => {
+            if r.w < 3.0 || r.h < 3.0 { return .None }
+            .Frame(Frame { area: r, dash: s.dash, round: s.round, filled: s.filled })
+        }
+        .Pen | .Marker => {
+            if a.drag.path.len() < 2 { return .None }
+            if a.tool == .Pen { .Pen(a.drag.path.clone()) } else { .Marker(a.drag.path.clone()) }
+        }
+        _ => { return .None }
+    }
+    .Some(Mark { id: 0, color: s.color, width: s.width, shape })
+}
+
+/// Adds what was drawn. The tools for drawing many things in a row stay, with
+/// nothing chosen in the way of the next one.
+priv fn App.finish_shape(mut a: App) needs { ui.Gtk } {
+    if a.tool == .Light {
+        let r = between(a.drag.from, a.drag.to)
+        if r.w >= 3.0 && r.h >= 3.0 { let _ = a.page.light_up(r) }
+        return
+    }
+    let .Some(m) = a.shape() else { return }
+    if a.tool == .Frame {
+        a.page.insert(m.clone(), "rectangle")
+        a.tool = .Select
+        return
+    }
+    a.page.settle(true)
+    a.page.step(match a.tool {
+        .Arrow => "arrow"
+        .Line => "line"
+        .Measure => "measurement"
+        .Marker => "highlight"
+        _ => "pen stroke"
+    })
+    a.page.add(m.clone(), false)
+    if a.tool == .Pen || a.tool == .Marker || a.tool == .Measure { a.page.panel = a.tool.kind() }
+}
+
+/// The pointer moved with no button down, or left the canvas.
+fn App.point(mut a: App, s: Option<Spot>) {
+    a.pointer = s
+    if s is .None { a.gauge = Gauge { tolerance: a.gauge.tolerance } } else { a.measure() }
+}
+
+/// Reads what is under the pointer again with the Measure tool.
+fn App.measure(mut a: App) {
+    a.gauge.found = .None
+    if a.tool != .Measure || a.job != .Idle { return }
+    if a.pixel() is .Some((x, y)) { a.gauge.found = .Some(find_edges(a.page.pixels(), x, y, a.gauge.tolerance, a.gauge.look, a.gauge.outer)) }
+}
+
+/// The pixel of the image under the pointer.
+priv fn App.pixel(a: App) -> Option<(u64, u64)> {
+    let .Some(s) = a.pointer else { return .None }
+    let p = a.view.image(s)
+    let image = a.page.whole()
+    if p.x < 0.0 || p.y < 0.0 || p.x >= image.w || p.y >= image.h { return .None }
+    .Some((p.x.to_u64(), p.y.to_u64()))
+}
+
+/// Takes the colour under the pointer as the exported image will have it,
+/// marks and lights included.
+fn App.sample(mut a: App) needs { ui.Gtk } {
+    if a.job != .Idle && a.job != .Write { return }
+    let .Some((x, y)) = a.pixel() else { return }
+    let i = ui.Gtk.image(0, 1, 1)
+    let p = ui.Gtk.pen(i)
+    ui.Gtk.translate(p, -x.to_f64(), -y.to_f64())
+    a.page.draw(p)
+    ui.Gtk.pen_free(p)
+    let c = i.pixels(1, 1)
+    ui.Gtk.image_free(i)
+    a.under = .Some(Color { r: c[0].to_f64() / 255.0, g: c[1].to_f64() / 255.0, b: c[2].to_f64() / 255.0, a: c[3].to_f64() / 255.0 })
+}
+
+/// The wheel zooms, except with the Measure tool, where it sets how different
+/// a colour must be to end a run. Then a drag measures by hand again.
+fn App.wheel(mut a: App, up: bool) {
+    if a.tool == .Measure && a.job == .Idle {
+        a.gauge.tolerance = std.num.clamp(a.gauge.tolerance + (if up { 4 } else { -4 }), 0, 255)
+        a.gauge.found = .None
+    } else {
+        a.view.grow(if up { 1.12 } else { 1.0 / 1.12 })
+    }
+}
+
+fn App.cursor(a: App) -> str {
+    if a.job == .Pan || a.job == .Move { return "grabbing" }
+    if a.job == .Resize { return a.drag.grip.cursor() }
+    match a.tool {
+        .Hand => "grab"
+        .Text => "text"
+        .Eraser => "none"
+        .Select => {
+            let .Some(s) = a.pointer else { return "default" }
+            if a.job != .Idle { return "default" }
+            let p = a.view.image(s)
+            if a.grip_at(p) is .Some((_, g)) { g.cursor() } else if a.on_box(s) || a.mark_at(p) is .Some(_) { "grab" } else { "default" }
+        }
+        _ => "crosshair"
+    }
+}
+
+const RECENT: i64 = 300_000
+const FADE: i64 = 220_000
+
+/// Moves the eraser to a point of the screen. What it touches on the way is
+/// only taken when it is lifted, so Escape can still save it.
+priv fn App.rub(mut a: App, s: Spot) needs { ui.Gtk } {
+    let now = ui.Gtk.now_us()
+    a.rubber.trail.retain { s => now - s.when <= RECENT }
+    if a.rubber.trail.is_empty() {
+        a.rubber.trail.push(Trace { at: s, when: now })
+    } else {
+        let Trace { at: last, when: then } = a.rubber.trail[a.rubber.trail.len() - 1]
+        let far = last.to(s)
+        if far >= 0.25 {
+            // Close points make the trail fade evenly along a fast stroke.
+            let steps = std.num.max((far / 5.0).ceil().to_u64(), 1)
+            for i in 1..=steps {
+                let t = i.to_f64() / steps.to_f64()
+                a.rubber.trail.push(Trace { at: last.toward(s, t), when: then + ((now - then).to_f64() * t).to_i64() })
+            }
+        }
+    }
+    let from = a.view.image(a.rubber.last)
+    let to = a.view.image(s)
+    let radius = a.page.styles.of(.Eraser).width / a.view.zoom
+    for m in a.page.sheet.marks { if !a.rubber.doomed.contains(m.id) && m.wiped(from, to, radius) { a.rubber.doomed.push(m.id) } }
+    a.rubber.last = s
+}
+
+/// Takes the marks the eraser touched.
+fn App.erase(mut a: App) {
+    if a.rubber.doomed.is_empty() { return }
+    a.page.settle(true)
+    a.page.step("erase annotations")
+    let ids = a.rubber.doomed.clone()
+    a.page.sheet.marks.retain { m => !ids.contains(m.id) }
+    a.rubber.doomed.clear()
+    a.page.choose_none()
+}
+
+fn App.start_fading(mut a: App) needs { ui.Gtk } {
+    a.rubber.fading = .Some(ui.Gtk.now_us())
+    a.desk.after(16, .Fade)
+}
+
+/// Redraws the trail while it fades, then drops it.
+fn App.fade(mut a: App) needs { ui.Gtk } {
+    let .Some(since) = a.rubber.fading else { return }
+    if ui.Gtk.now_us() - since >= FADE { a.rubber = Rubber {} } else { a.desk.after(16, .Fade) }
+}

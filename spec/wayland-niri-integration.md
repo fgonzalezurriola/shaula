@@ -34,14 +34,14 @@ The canonical label for that route is `grim-wlroots`.
 | Previous Area | Stored native geometry | Not advertised |
 | Window | Capability-gated; currently not advertised | Capability-gated; currently not advertised |
 | Preview / Save | Required | Required |
-| Image/text copy | Bundled Shaula clipboard provider | Bundled Shaula clipboard provider |
+| Image/text copy | `wl-copy` | `wl-copy` |
 
 A portal area request must not prepare a `grim` frozen image, launch
 `shaula-overlay`, or pass a Shaula geometry to the portal helper.
 
 ## Runtime decisions
 
-`src/capabilities/runtime.{c,h}` is the single backend-decision seam. Its result
+`src/core/capabilities.blood` is the single backend-decision seam. Its result
 distinguishes:
 
 - compositor support;

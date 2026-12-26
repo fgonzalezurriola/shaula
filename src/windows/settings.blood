@@ -1,0 +1,584 @@
+namespace shaula.settings
+
+enum Act {
+    Show, Leave, Refresh, Save, Open, Reset, ResetAnswer, Folder, FolderAnswer
+    Menu, Enable, Disable, Configure, SaveKeys, DefaultKeys, Repair, Recheck
+    AddWidget, RemoveWidget
+}
+
+const MODES: [(str, shaula.Mode); 4] = [
+    ("Quick capture", shaula.Mode.Quick)
+    ("Area capture", shaula.Mode.Area)
+    ("All screens", shaula.Mode.AllScreens)
+    ("Fullscreen", shaula.Mode.Fullscreen)
+]
+const REGIONS: [str; 2] = ["live", "frozen"]
+const WINDOWS: [str; 6] = ["auto", "tiling", "floating", "maximized", "maximized-to-edges", "fullscreen"]
+const SIZES: [(u32, u32); 3] = [(900, 600), (1100, 720), (1400, 900)]
+
+/// The controls of the form, which hold the user's edits until Save.
+struct Form {
+    area: ui.Obj
+    window_mode: ui.Obj
+    size: ui.Obj
+    position: ui.Obj
+    focused: ui.Obj
+    close_on_save: ui.Obj
+    /// Preview, copy and save for each row of `MODES`.
+    after: Vec<[ui.Obj; 3]>
+    folder: ui.Obj
+    template: ui.Obj
+    success: ui.Obj
+    errors: ui.Obj
+    thumbnails: ui.Obj
+}
+
+struct Keys {
+    warning: ui.Obj
+    status: ui.Obj
+    detail: ui.Obj
+    entries: Vec<ui.Obj>
+    enable: ui.Obj
+    disable: ui.Obj
+    configure: ui.Obj
+    repair: ui.Obj
+    recheck: ui.Obj
+}
+
+struct Noctalia { status: ui.Obj, add: ui.Obj, remove: ui.Obj }
+
+struct App {
+    desk: ui.Desk<Act>
+    window: ui.Obj
+    broken: ui.Obj
+    scroller: ui.Obj
+    status: ui.Obj
+    path: Option<str>
+    config: shaula.Config
+    form: Form
+    keys: Keys
+    widget: Noctalia
+}
+
+/// The Settings window. `--setup` only changes its title. Exits 45 without a
+/// display.
+pub fn main() -> u8 needs { shaula.Sys } {
+    provide { ui.Gtk, std.Unsafe } { run() }
+}
+
+priv fn run() -> u8 needs { shaula.Sys, ui.Gtk, std.Unsafe } {
+    let args = std.os.args()
+    let .Some(desk) = ui.open_desk<Act>() else { return 45 }
+    let .Some(gtk) = desk.only("dev.shaula.settings", .Show) else { return 0 }
+    let a = build(gtk, args.len() > 0 && args[0] == "--setup", move desk)
+    loop {
+        let (act, hit) = a.desk.next()
+        if act is .Leave { break 0 }
+        a.take(act, hit)
+    }
+}
+
+priv fn App.say(a: App, text: str, bad: bool) needs { ui.Gtk } {
+    ui.Gtk.label_text(a.status, ui.z(text))
+    a.status.mark("error", bad)
+}
+
+priv fn App.take(mut a: App, act: Act, hit: ui.Hit) needs { shaula.Sys, ui.Gtk } {
+    match act {
+        .Leave => {}
+        .Show => ui.Gtk.window_present(a.window)
+        .Refresh => a.form.refresh()
+        .Save => a.save()
+        .Open => a.open_file()
+        .Reset => a.ask_reset()
+        .ResetAnswer => {
+            ui.Gtk.window_destroy(ui.Obj { at: hit.from })
+            if hit.n == ui.YES { a.reset() }
+        }
+        .Folder => {
+            let d = ui.Gtk.chooser(ui.z("Select Shaula Directory"), a.window, 2, ui.z("Select"), ui.z("Cancel"))
+            a.desk.answer(d, .FolderAnswer)
+            ui.Gtk.chooser_show(d)
+        }
+        .FolderAnswer => {
+            let d = ui.Obj { at: hit.from }
+            if hit.n == ui.YES && ui.chosen_path(d) is .Some(path) { ui.Gtk.set_text(a.form.folder, ui.z(path)) }
+            ui.Gtk.unref(d)
+        }
+        .Menu => {
+            let ok = shaula.launch([shaula.helper("SHAULA_BIN", "shaula"), "launch"], [])
+            a.say(if ok { "Shaula menu opened." } else { "Could not start shaula." }, !ok)
+        }
+        .Enable => a.changed(shaula.enable_shortcuts(shaula.Ask {}), "Capture shortcuts enabled.")
+        .Disable => a.changed(shaula.disable_shortcuts(shaula.Ask {}), "Capture shortcuts disabled. Your choice was remembered.")
+        .Repair => a.changed(shaula.repair_shortcuts(shaula.Ask {}), "Capture shortcuts repaired or reconfigured.")
+        .Configure => {
+            let s = shaula.repair_shortcuts(shaula.Ask {})
+            let asked = !(s.state is .ProviderUnavailable) && !(s.state is .ConfigInvalid)
+            a.changed(s, "")
+            if asked { a.say("Desktop shortcut configuration requested.", false) }
+        }
+        .SaveKeys => a.save_keys()
+        .DefaultKeys => {
+            a.keys.fill(shaula.default_triggers())
+            a.say("Default shortcuts loaded. Select Save Bindings to apply them.", false)
+        }
+        .Recheck => {
+            a.show_keys()
+            a.say("Shortcut status rechecked.", false)
+        }
+        .AddWidget => match (try shaula.noctalia_install(false)) {
+            .Ok(w) => a.widget_done(if w.changed { "Noctalia integration installed." } else { "Noctalia integration was already installed." }, false)
+            .Err(e) => a.widget_done(e.message(), true)
+        }
+        .RemoveWidget => match (try shaula.noctalia_remove(false)) {
+            .Ok(w) => a.widget_done(if w.changed { "Noctalia integration removed." } else { "Noctalia integration was not installed." }, false)
+            .Err(e) => {
+                let gone = e == .NotDetected
+                a.widget_done(if gone { "Noctalia integration was not installed." } else { e.message() }, !gone)
+            }
+        }
+    }
+}
+
+// Configuration
+
+/// Stores the form and brings the Niri window rule in line with it.
+priv fn App.save(mut a: App) needs { shaula.Sys, ui.Gtk } {
+    let .Some(path) = a.path else {
+        a.say("ERR_CONFIG_UNREADABLE: configuration path could not be resolved.", true)
+        return
+    }
+    let next = a.form.read(a.config)
+    if !next.valid() {
+        a.say("ERR_CLI_USAGE: a capture that skips the preview must be copied or saved.", true)
+        return
+    }
+    if (try shaula.save_config(path, next)) is .Err(e) {
+        a.say("${e.code}: ${e.message}", true)
+        return
+    }
+    let rule = try shaula.install_block("", .PreviewRule, next.niri_rule(), false)
+    a.config = next
+    match rule {
+        .Ok(b) => a.say(if b.changed { "Saved. Niri rule file changed. Reload Niri config with your normal workflow." } else { "Saved. Niri rule was already up to date." }, false)
+        .Err(e) => a.say("${e.code}: saved, but the Niri rule was not: ${e.message}", true)
+    }
+}
+
+priv fn App.open_file(a: App) needs { shaula.Sys, ui.Gtk } {
+    let path = a.path.clone() ?? ""
+    if path.is_empty() {
+        a.say("ERR_CONFIG_UNREADABLE: configuration path could not be resolved.", true)
+    } else if !shaula.exists(path) {
+        a.say("Save first to create config.toml.", true)
+    } else if !shaula.launch(["xdg-open", path], []) {
+        a.say("Could not open config file.", true)
+    }
+}
+
+priv fn App.ask_reset(mut a: App) needs { ui.Gtk } {
+    let d = ui.Gtk.dialog(a.window, 1, 1, 0, ui.z("Reset Shaula settings to defaults?"), 0)
+    ui.Gtk.dialog_more(d, ui.z("The current config file will be backed up before defaults are written."), 0)
+    let _ = ui.Gtk.dialog_button(d, ui.z("Cancel"), -6)
+    let _ = ui.Gtk.dialog_button(d, ui.z("Reset"), -3)
+    // Escape would otherwise destroy it before its answer is read.
+    ui.Gtk.window_hides(d, true)
+    a.desk.answer(d, .ResetAnswer)
+    ui.Gtk.window_present(d)
+}
+
+/// `save_config` keeps a copy of a file it cannot read before replacing it.
+priv fn App.reset(mut a: App) needs { shaula.Sys, ui.Gtk } {
+    let .Some(path) = a.path else { return }
+    let fresh = shaula.Config.new()
+    if (try shaula.save_config(path, fresh)) is .Err(e) {
+        a.say("${e.code}: ${e.message}", true)
+        return
+    }
+    a.config = fresh
+    a.form.fill(a.config)
+    a.broken.show(false)
+    a.scroller.show(true)
+    a.say("Reset to defaults. Use Save to update the Niri rule.", false)
+}
+
+priv fn index_of(names: [str], name: str) -> u32 {
+    for i in 0..names.len() { if names[i] == name { return i.to_u32() } }
+    0
+}
+
+/// Custom sizes and positions have the last entry of their list.
+priv fn size_index(c: shaula.Config) -> u32 {
+    for i in 0u64..3 { if SIZES[i] == (c.width, c.height) { return i.to_u32() } }
+    3
+}
+
+priv fn position_index(c: shaula.Config) -> u32 {
+    if c.x is .None || c.y is .None { return 0 }
+    let corner = c.x == .Some(80) && c.y == .Some(80)
+    if corner && c.relative_to == "top-left" { 1 } else if corner && c.relative_to == "top-right" { 2 } else { 3 }
+}
+
+priv fn Form.fill(f: Form, c: shaula.Config) needs { ui.Gtk } {
+    ui.Gtk.pick(f.area, index_of(REGIONS, c.region_mode))
+    ui.Gtk.pick(f.window_mode, index_of(WINDOWS, c.window_mode))
+    ui.Gtk.pick(f.size, size_index(c))
+    ui.Gtk.pick(f.position, position_index(c))
+    ui.Gtk.toggle_set(f.focused, c.focused)
+    ui.Gtk.toggle_set(f.close_on_save, c.close_on_save)
+    for i in 0u64..4 {
+        let (_, mode) = MODES[i]
+        let v = c.for_mode(mode)
+        let row = f.after[i]
+        ui.Gtk.toggle_set(row[0], !v.skip_preview)
+        ui.Gtk.toggle_set(row[1], v.copy)
+        ui.Gtk.toggle_set(row[2], v.save)
+    }
+    ui.Gtk.set_text(f.folder, ui.z(c.save_folder))
+    ui.Gtk.set_text(f.template, ui.z(c.filename_template))
+    ui.Gtk.toggle_set(f.success, c.notify_success)
+    ui.Gtk.toggle_set(f.errors, c.notify_errors)
+    ui.Gtk.toggle_set(f.thumbnails, c.notify_thumbnails)
+    f.refresh()
+}
+
+priv fn Form.read(f: Form, old: shaula.Config) -> shaula.Config needs { ui.Gtk } {
+    let c = old.clone()
+    c.region_mode = REGIONS[ui.Gtk.picked(f.area).to_u64()].clone()
+    c.window_mode = WINDOWS[ui.Gtk.picked(f.window_mode).to_u64()].clone()
+    c.focused = ui.Gtk.toggle_on(f.focused)
+    c.close_on_save = ui.Gtk.toggle_on(f.close_on_save)
+    let size = ui.Gtk.picked(f.size).to_u64()
+    if size < 3 {
+        let (w, h) = SIZES[size]
+        c.width = w
+        c.height = h
+    }
+    match ui.Gtk.picked(f.position) {
+        0 => {
+            c.x = .None
+            c.y = .None
+            c.relative_to = "top-left"
+        }
+        3 => {}
+        n => {
+            c.x = .Some(80)
+            c.y = .Some(80)
+            c.relative_to = if n == 1 { "top-left" } else { "top-right" }
+        }
+    }
+    for i in 0u64..4 {
+        let (_, mode) = MODES[i]
+        let row = f.after[i]
+        c.after[mode.index()] = shaula.After { skip_preview: !ui.Gtk.toggle_on(row[0]), copy: ui.Gtk.toggle_on(row[1]), save: ui.Gtk.toggle_on(row[2]) }
+    }
+    c.save_folder = ui.words(ui.Gtk.text(f.folder))
+    c.filename_template = ui.words(ui.Gtk.text(f.template))
+    c.notify_success = ui.Gtk.toggle_on(f.success)
+    c.notify_errors = ui.Gtk.toggle_on(f.errors)
+    c.notify_thumbnails = ui.Gtk.toggle_on(f.thumbnails)
+    c
+}
+
+/// Size and position only mean something for a floating window, and saving
+/// automatically only without a preview to save from.
+priv fn Form.refresh(f: Form) needs { ui.Gtk } {
+    let floating = ui.Gtk.picked(f.window_mode) == 2
+    f.size.enable(floating)
+    f.position.enable(floating)
+    for row in f.after { row[2].enable(!ui.Gtk.toggle_on(row[0])) }
+}
+
+// Shortcuts
+
+priv fn bound_text(b: shaula.Bound) -> str {
+    match b {
+        .Active => "Enabled and active"
+        .PermissionPending => "Waiting for desktop approval"
+        .PermissionDenied => "Desktop permission denied"
+        .Conflict => "Shortcut conflict"
+        .Unsupported => "Automatic global shortcuts unavailable"
+        .ProviderUnavailable => "Shortcut service unavailable"
+        .Reconnecting => "Reconnecting"
+        .ConfigInvalid => "Configuration needs repair"
+        .Disabled => "Disabled"
+    }
+}
+
+priv fn Keys.fill(k: Keys, list: Vec<str>) needs { ui.Gtk } {
+    for i in 0u64..4 { ui.Gtk.set_text(k.entries[i], ui.z(if i < list.len() { list[i].clone() } else { "" })) }
+}
+
+priv fn App.show_keys(a: App) needs { shaula.Sys, ui.Gtk } {
+    let s = shaula.shortcuts()
+    let k = a.keys
+    let via = match s.holder {
+        .Portal => " via Desktop shortcut service"
+        .Niri => " via Niri managed keybindings"
+        .None => " via None"
+    }
+    let active = s.state is .Active
+    let pending = s.state is .PermissionPending
+    let asked = pending || s.state is .PermissionDenied || s.state is .Reconnecting
+    ui.Gtk.label_text(k.status, ui.z("Status: ${bound_text(s.state)}${if active { via } else { "" }}"))
+    let t = if s.triggers.len() == 4 { s.triggers.clone() } else { shaula.default_triggers() }
+    ui.Gtk.label_text(k.detail, ui.z("Quick capture: ${t[0]}\nArea capture: ${t[1]}\nFullscreen capture: ${t[2]}\nAll-screens capture: ${t[3]}"))
+    k.detail.show(active || asked)
+    k.warning.show(s.state is .Unsupported | .ProviderUnavailable)
+    let can_enable = !active && !pending
+    let wrong = !active && !pending && !(s.state is .Disabled)
+    let enabled = s.choice is .Enabled
+    ui.Gtk.button_label(k.enable, ui.z(if s.state is .Unsupported { "Try Again" } else { "Enable" }))
+    offer(k.enable, can_enable)
+    offer(k.disable, !s.setup_completed || enabled || active || asked)
+    k.configure.enable(s.holder is .Portal && s.provider_running && (active || pending))
+    offer(k.repair, enabled || wrong)
+    offer(k.recheck, !can_enable)
+    if s.problem is .Some(why) { a.say(why, true) }
+}
+
+/// Hides the button with the cell the flow box gave it, or a gap would stay.
+priv fn offer(b: ui.Obj, on: bool) needs { ui.Gtk } {
+    ui.Gtk.flow_child(b).show(on)
+    b.enable(on)
+}
+
+priv fn App.changed(a: App, s: shaula.Shortcuts, done: str) needs { shaula.Sys, ui.Gtk } {
+    a.show_keys()
+    if s.problem is .Some(why) {
+        a.say(why, true)
+        return
+    }
+    a.say(match s.state {
+        .Unsupported => "Automatic global shortcuts are unavailable on this desktop. Desktop launcher actions remain available."
+        .PermissionDenied => "The desktop declined the shortcut request. You can repair or reconfigure it later."
+        .PermissionPending => "Waiting for the desktop to approve the shortcut request."
+        _ => done.clone()
+    }, false)
+}
+
+priv fn App.save_keys(a: App) needs { shaula.Sys, ui.Gtk } {
+    let wanted = [ui.words(ui.Gtk.text(e)) for e in a.keys.entries]
+    let s = shaula.change_triggers(wanted, shaula.Ask { remember: false })
+    let stored = try shaula.triggers()
+    if s.problem is .None && stored is .Ok(t) { a.keys.fill(t) }
+    a.show_keys()
+    if s.problem is .Some(why) {
+        a.say(why, true)
+        return
+    }
+    a.say(match s.holder {
+        .Portal => "Preferred shortcuts saved and sent to the desktop portal."
+        .Niri => "Preferred shortcuts saved and applied to the managed Niri block."
+        .None => "Preferred shortcuts saved for the next supported desktop."
+    }, false)
+}
+
+priv fn App.show_widget(a: App) needs { shaula.Sys, ui.Gtk } {
+    let found = shaula.noctalia_version() != 0
+    let there = found && shaula.noctalia_installed()
+    ui.Gtk.label_text(a.widget.status, ui.z(if there { "Installed" } else if found { "Available" } else { "Not detected" }))
+    a.widget.add.enable(found && !there)
+    a.widget.remove.enable(there)
+}
+
+priv fn App.widget_done(a: App, text: str, bad: bool) needs { shaula.Sys, ui.Gtk } {
+    a.say(text, bad)
+    a.show_widget()
+}
+
+// The window
+
+priv fn build(gtk: ui.Obj, setup: bool, move desk: ui.Desk<Act>) -> App needs { shaula.Sys, ui.Gtk } {
+    ui.style(CSS)
+    let path = shaula.config_path()
+    let loaded = try shaula.load_config(path)
+    let usable = path is .Some(_) && loaded is .Ok(_)
+    let config = match loaded {
+        .Ok(l) => l.config.clone()
+        .Err(_) => shaula.Config.new()
+    }
+
+    let w = ui.Gtk.app_window(gtk)
+    ui.Gtk.window_title(w, ui.z(if setup { "Shaula Setup" } else { "Shaula Settings" }))
+    ui.Gtk.window_size(w, 680, 760)
+    ui.Gtk.window_titlebar(w, ui.Gtk.header())
+    desk.close(w, .Leave)
+
+    let page = ui.column(18).class("settings-form").margin(24, 24)
+    ui.Gtk.margin_bottom(page, 64)
+    ui.Gtk.request(page, 640, -1)
+    let keys = shortcuts_section(mut desk, page)
+    let form = config_sections(mut desk, page)
+    let widget = noctalia_section(mut desk, page)
+    file_section(mut desk, page, path.clone() ?? "unknown")
+
+    let scroller = ui.Gtk.scroller()
+    ui.Gtk.vexpand(scroller, true)
+    ui.Gtk.scroller_child(scroller, ui.column(0).at(.Center, .Fill).with(page))
+    let broken = ui.column(12)
+        .with(ui.text("ERR_CONFIG_INVALID", false).class("section-title"))
+        .with(ui.text("Shaula could not parse the existing config file. Open it to fix the issue or reset to defaults after a backup.", true))
+    broken.show(!usable)
+    scroller.show(usable)
+
+    let status = ui.text(if usable { "Changes apply to future preview windows." } else { "Open the config file or reset to defaults." }, true).wide()
+    let save = desk.click(ui.button("Save").class("suggested-action"), .Save)
+    save.enable(usable)
+    let buttons = ui.row(8).at(.End, .Fill).with(desk.click(ui.button("Cancel"), .Leave)).with(save)
+    let footer = ui.row(16).class("settings-footer").margin(24, 16).with(status).with(buttons)
+    ui.Gtk.window_child(w, ui.column(0).class("settings-root").with(broken).with(scroller).with(footer))
+
+    let a = App { desk: move desk, window: w, broken, scroller, status, path, config, form: move form, keys: move keys, widget: move widget }
+    a.form.fill(a.config)
+    a.show_keys()
+    a.show_widget()
+    ui.Gtk.window_present(w)
+    a
+}
+
+priv fn title(page: ui.Obj, text: str) needs { ui.Gtk } { let _ = page.with(ui.text(text, false).class("section-title")) }
+
+/// A name, an optional explanation under it, and the control in a column of
+/// its own on the right.
+priv fn line(page: ui.Obj, name: str, more: str, control: ui.Obj, is_toggle: bool) -> ui.Obj needs { ui.Gtk } {
+    let words = if more.is_empty() { ui.text(name, false) } else {
+        ui.column(2).with(ui.text(name, false)).with(ui.text(more, true).class("description"))
+    }
+    let slot = ui.row(0).at(.End, .Fill)
+    ui.Gtk.request(slot, 132, -1)
+    if is_toggle {
+        ui.Gtk.request(control, 46, 26)
+        let _ = control.at(.End, .Center)
+        // A toggle alone would not fill the slot, and so would not end at its end.
+        ui.Gtk.hexpand(control, !more.is_empty())
+    } else {
+        let _ = control.at(.Fill, .Center).wide()
+    }
+    let _ = page.with(ui.row(16).class("settings-row").with(words.wide()).with(slot.with(control)))
+    control
+}
+
+priv fn config_sections(mut d: ui.Desk<Act>, page: ui.Obj) -> Form needs { ui.Gtk } {
+    title(page, "Capture behavior")
+    let area = line(page, "Region mode", "", ui.drop_down(["Live", "Frozen"], 0), false)
+
+    title(page, "After capture")
+    let grid = ui.Gtk.grid().margin(16, 0)
+    ui.Gtk.grid_gaps(grid, 32)
+    ui.Gtk.grid_rows(grid, 12)
+    let _ = page.with(grid)
+    let heads = ["Open preview", "Copy to clipboard", "Save automatically"]
+    for i in 0u64..3 { ui.Gtk.grid_put(grid, ui.label(heads[i]).class("description"), i.to_i32() + 1, 0, 1, 1) }
+    let after: Vec<[ui.Obj; 3]> = []
+    for i in 0u64..4 {
+        let (name, _) = MODES[i]
+        let y = i.to_i32() + 1
+        ui.Gtk.grid_put(grid, ui.text(name, false).wide(), 0, y, 1, 1)
+        let row = [d.changed(ui.toggle(false), c"notify::active", .Refresh), ui.toggle(false), ui.toggle(false)]
+        for x in 0u64..3 { ui.Gtk.grid_put(grid, row[x].at(.Center, .Fill), x.to_i32() + 1, y, 1, 1) }
+        after.push(row)
+    }
+
+    title(page, "Preview")
+    let window_mode = line(page, "Window mode", "", ui.drop_down(["Auto", "Tiling", "Floating", "Maximized", "Maximized to edges", "Fullscreen"], 0), false)
+    let _ = d.changed(window_mode, c"notify::selected", .Refresh)
+    let size = line(page, "Preview size", "", ui.drop_down(["Small", "Medium", "Large", "Custom"], 0), false)
+    let position = line(page, "Floating position", "", ui.drop_down(["Centered", "Top Left", "Top Right", "Custom"], 0), false)
+    let focused = line(page, "Focus preview window", "", ui.toggle(false), true)
+    let close_on_save = line(page, "Close preview on save", "Close the preview window after a successful Ctrl+S save.", ui.toggle(false), true)
+
+    title(page, "Saving")
+    let folder = ui.entry("", "").wide()
+    let _ = page.with(ui.row(8).class("settings-row").with(ui.text("Default save folder", false).wide()).with(folder).with(d.click(ui.button("Select Directory"), .Folder)))
+    let template = ui.entry("", "{date}-{time}")
+    let _ = page.with(ui.column(6).class("settings-row")
+        .with(ui.text("Filename template", false))
+        .with(ui.text("Use {date}, {time}, or {datetime}. Shaula appends .png and adds a number when the generated name already exists.", true).class("description"))
+        .with(template))
+
+    title(page, "Notifications")
+    let success = line(page, "Show success notifications", "", ui.toggle(false), true)
+    let errors = line(page, "Show error notifications", "", ui.toggle(false), true)
+    let thumbnails = line(page, "Include thumbnail", "", ui.toggle(false), true)
+    Form { area, window_mode, size, position, focused, close_on_save, after: move after, folder, template, success, errors, thumbnails }
+}
+
+priv fn shortcuts_section(mut d: ui.Desk<Act>, page: ui.Obj) -> Keys needs { shaula.Sys, ui.Gtk } {
+    let _ = page.with(ui.row(8).with(ui.text("Global Shortcuts", false).class("section-title").wide()).with(ui.label("Optional").class("description").at(.Fill, .End)))
+    let card = ui.column(10).class("settings-row").margin(16, 0)
+    let _ = page.with(card)
+    let warning = ui.row(10).class("shortcut-warning")
+        .with(ui.icon("dialog-warning-symbolic", 16).at(.Fill, .Start))
+        .with(ui.text("Global shortcuts are unavailable\nYour desktop does not provide a working XDG GlobalShortcuts portal. Captures still work from Open Shaula Menu.", true).wide())
+    let status = ui.text("Status: checking…", false)
+    let detail = ui.text("", true).class("description")
+    let grid = ui.Gtk.grid()
+    ui.Gtk.grid_gaps(grid, 16)
+    ui.Gtk.grid_rows(grid, 8)
+    let names = ["Quick capture", "Area capture", "Fullscreen capture", "All screens"]
+    let now = (try shaula.triggers()).ok() ?? shaula.default_triggers()
+    let entries: Vec<ui.Obj> = []
+    for i in 0u64..4 {
+        let e = ui.entry(now[i], "Ctrl+Shift+1")
+        ui.Gtk.request(e, 220, -1)
+        ui.Gtk.grid_put(grid, ui.text(names[i], false).wide(), 0, i.to_i32(), 1, 1)
+        ui.Gtk.grid_put(grid, e, 1, i.to_i32(), 1, 1)
+        entries.push(e)
+    }
+    let _ = card
+        .with(ui.text("Choose preferred bindings for Quick, Area, Fullscreen, and All Screens. Use forms such as Ctrl+Alt+P, Super+F8, or Ctrl+Shift+1. The desktop portal may present an approval step or replace a preference with its approved mapping. The Shaula menu always remains available.", true).class("description"))
+        .with(warning).with(status).with(detail)
+        .with(ui.text("Preferred bindings", false).class("shortcut-preferences-title"))
+        .with(grid)
+
+    let flow = ui.Gtk.flow()
+    ui.Gtk.flow_select(flow, 0)
+    ui.Gtk.flow_across(flow, 8)
+    ui.Gtk.flow_down(flow, 8)
+    ui.Gtk.flow_max(flow, 3)
+    let menu = d.click(ui.button("Open Shaula Menu"), .Menu)
+    let enable = d.click(ui.button("Enable").class("suggested-action"), .Enable)
+    let disable = d.click(ui.button("Disable"), .Disable)
+    let configure = d.click(ui.button("Desktop Configuration"), .Configure)
+    let save = d.click(ui.button("Save Bindings").class("suggested-action"), .SaveKeys)
+    let defaults = d.click(ui.button("Use Defaults"), .DefaultKeys)
+    let repair = d.click(ui.button("Repair"), .Repair)
+    let recheck = d.click(ui.button("Check Again"), .Recheck)
+    for b in [menu, enable, disable, configure, save, defaults, repair, recheck] { ui.Gtk.flow_add(flow, b) }
+    let _ = card.with(flow)
+    Keys { warning, status, detail, entries: move entries, enable, disable, configure, repair, recheck }
+}
+
+priv fn noctalia_section(mut d: ui.Desk<Act>, page: ui.Obj) -> Noctalia needs { ui.Gtk } {
+    title(page, "Integrations")
+    let status = ui.text("Checking…", false).class("description")
+    let add = d.click(ui.button("Install widget"), .AddWidget)
+    let remove = d.click(ui.button("Remove widget"), .RemoveWidget)
+    let _ = page.with(ui.column(8).class("settings-row").margin(16, 0)
+        .with(ui.text("Noctalia Shell widget", false)).with(status).with(ui.row(8).with(add).with(remove)))
+    Noctalia { status, add, remove }
+}
+
+priv fn file_section(mut d: ui.Desk<Act>, page: ui.Obj, path: str) needs { ui.Gtk } {
+    title(page, "Advanced")
+    let shown = ui.label(path)
+    ui.Gtk.label_xalign(shown, 1.0)
+    ui.Gtk.label_ellipsize(shown, 1)
+    let _ = line(page, "Config path", "", shown, false)
+    let _ = page.with(ui.row(8).margin(16, 0)
+        .with(d.click(ui.button("Open Config File"), .Open))
+        .with(d.click(ui.button("Reset to Defaults").class("error"), .Reset)))
+}
+
+const CSS: str = "
+.settings-root { background: @theme_bg_color; color: @theme_fg_color; }
+.section-title { font-size: 12px; font-weight: 700; margin-top: 18px; margin-bottom: 2px; text-transform: uppercase; letter-spacing: 1px; opacity: 0.7; }
+.settings-row { min-height: 38px; }
+.description { opacity: 0.72; font-size: 12px; }
+.shortcut-preferences-title { font-weight: 700; margin-top: 6px; }
+.shortcut-warning { background: rgba(245, 158, 11, 0.12); color: #f59e0b; border-left: 3px solid #f59e0b; padding: 12px; }
+button.suggested-action { font-weight: bold; }
+.error { color: @error_color; font-weight: bold; }
+"

@@ -1,0 +1,136 @@
+namespace shaula.overlay
+
+/// What the drawing depends on. Most pointer moves change none of it.
+@derive(Copy, Eq)
+struct Look { bounds: Spot, at: Option<Region>, hover: Option<Grip> }
+
+/// Puts the current selection on screen, unless it is already there.
+fn App.refresh(mut a: App) needs { ui.Gtk } {
+    if a.cursor != a.pick.cursor {
+        a.cursor = a.pick.cursor
+        match a.cursor.name() {
+            .Some(n) => ui.Gtk.cursor(a.canvas, .Some(ui.z(n).view_of()))
+            .None => ui.Gtk.cursor(a.canvas, .None)
+        }
+    }
+    let b = a.pick.bounds
+    let look = Look { bounds: b, at: a.pick.at, hover: a.pick.hover }
+    if a.look == .Some(look) { return }
+    a.look = .Some(look)
+    ui.draw(a.canvas, b.x, b.y) { p => paint(p, a) }
+}
+
+priv fn paint(p: ui.Pen, a: App) needs { ui.Gtk } {
+    let b = a.pick.bounds
+    let w = b.x.to_f64()
+    let h = b.y.to_f64()
+    if a.background is .Some(i) { p.image(i) }
+    p.rgba(0.0, 0.0, 0.0, 0.42)
+    let .Some(r) = a.pick.at else {
+        p.rect(0.0, 0.0, w, h)
+        p.fill()
+        return
+    }
+    let (x, y, rw, rh) = (r.x.to_f64(), r.y.to_f64(), r.w.to_f64(), r.h.to_f64())
+    if a.background is .Some(_) {
+        // Shade around the region instead of painting the frame a second time.
+        p.rect(0.0, 0.0, w, y)
+        p.rect(0.0, y + rh, w, h - y - rh)
+        p.rect(0.0, y, x, rh)
+        p.rect(x + rw, y, w - x - rw, rh)
+    } else {
+        p.rect(0.0, 0.0, w, h)
+    }
+    p.fill()
+
+    p.apart() {
+        ui.Gtk.dash(p, [5.0, 7.0], 2, 0.0)
+        p.rgba(1.0, 1.0, 1.0, 0.20)
+        p.line(x + 0.5, 0.0, x + 0.5, h)
+        p.line(x + rw + 0.5, 0.0, x + rw + 0.5, h)
+        p.line(0.0, y + 0.5, w, y + 0.5)
+        p.line(0.0, y + rh + 0.5, w, y + rh + 0.5)
+        p.stroke(1.0)
+    }
+    p.round(x, y, rw, rh, 2.0)
+    p.rgba(1.0, 1.0, 1.0, 0.85)
+    p.stroke(1.5)
+
+    for (g, s) in r.grips() {
+        let lit = a.pick.hover == .Some(g)
+        let side = if lit { 8.7 } else { 6.0 }
+        p.round(s.x.to_f64() - side / 2.0, s.y.to_f64() - side / 2.0, side, side, 2.5)
+        if lit { p.rgba(0.30, 0.62, 1.0, 0.96) } else { p.rgba(1.0, 1.0, 1.0, 0.9) }
+        ui.Gtk.fill_keep(p)
+        p.rgba(0.0, 0.0, 0.0, if lit { 0.45 } else { 0.3 })
+        p.stroke(1.0)
+    }
+    badge(p, r, b)
+}
+
+priv fn badge(p: ui.Pen, r: Region, b: Spot) needs { ui.Gtk } {
+    let text = ui.z("x ${r.x} y ${r.y}  ${r.w} x ${r.h}")
+    ui.Gtk.font(p, ui.z("Sans"), 0, 0)
+    ui.Gtk.font_size(p, 12.0)
+    let e = ui.Extents { x_bearing: 0.0, y_bearing: 0.0, w: 0.0, h: 0.0, x_advance: 0.0, y_advance: 0.0 }
+    ui.Gtk.extents(p, text, mut e)
+    let w = std.f64.max(126.0, e.w + 22.0)
+    let x = within(r.x, 8, most(8, b.x - w.to_i32() - 8)).to_f64()
+    let y = (if r.y >= 36 { r.y - 32 } else { least(b.y - 34, r.y + r.h + 8) }).to_f64()
+    p.round(x, y, w, 26.0, 8.0)
+    p.rgba(0.06, 0.06, 0.08, 0.82)
+    ui.Gtk.fill_keep(p)
+    p.rgba(1.0, 1.0, 1.0, 0.08)
+    p.stroke(0.5)
+    ui.Gtk.move_to(p, x + (w - e.w) / 2.0 - e.x_bearing, y + (26.0 - e.h) / 2.0 - e.y_bearing)
+    p.rgba(1.0, 1.0, 1.0, 0.85)
+    ui.Gtk.show_text(p, text)
+}
+
+/// Only libadwaita and custom themes name accent colours. Plain GTK needs a
+/// value or the Capture label cannot be read; the user's gtk.css still wins.
+const CSS: str = r#"
+@define-color accent_bg_color @theme_selected_bg_color;
+@define-color accent_fg_color @theme_selected_fg_color;
+.shaula-overlay-window, .shaula-overlay-area { background: transparent; }
+.shaula-overlay-toolbar {
+  background: alpha(@theme_bg_color, 0.92);
+  border: 1px solid alpha(@borders, 0.6);
+  border-radius: 12px;
+  padding: 4px 6px;
+  box-shadow: 0 2px 8px alpha(black, 0.3);
+}
+.shaula-overlay-toolbar button {
+  color: @theme_fg_color;
+  border-radius: 8px;
+  padding: 4px 12px;
+  min-height: 24px;
+}
+.shaula-overlay-toolbar button.flat:hover { background: alpha(@theme_fg_color, 0.08); }
+.shaula-overlay-toolbar .shaula-capture-btn {
+  background: alpha(@accent_bg_color, 0.85);
+  color: @accent_fg_color;
+  font-weight: bold;
+}
+.shaula-overlay-toolbar .shaula-capture-btn:hover { background: @accent_bg_color; }
+.shaula-overlay-toolbar .shaula-cancel-btn {
+  background: alpha(#8f3f46, 0.80);
+  color: white;
+  font-weight: bold;
+}
+.shaula-overlay-toolbar .shaula-cancel-btn:hover { background: #8f3f46; }
+.shaula-overlay-aspect-popover contents {
+  background: alpha(@theme_bg_color, 0.95);
+  color: @theme_fg_color;
+  border: 1px solid @borders;
+  border-radius: 10px;
+  padding: 4px;
+}
+.shaula-overlay-aspect-popover .aspect-row {
+  padding: 6px 16px;
+  border-radius: 6px;
+  min-height: 24px;
+}
+.shaula-overlay-aspect-popover .aspect-row:hover { background: alpha(@theme_fg_color, 0.08); }
+.shaula-overlay-aspect-popover .aspect-row.selected { background: alpha(@accent_bg_color, 0.25); }
+"#

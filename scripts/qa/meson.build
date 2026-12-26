@@ -1,43 +1,27 @@
-qa_bash_program = find_program('bash')
-
-shaula_fake_runtime_capture_helper = executable(
-  'shaula-fake-runtime-capture-helper',
-  'fake_runtime_capture_helper.c',
-  dependencies: gdk_pixbuf_dep,
-  install: false,
-)
+bash = find_program('bash')
 
 test(
   'command-compatibility',
-  qa_bash_program,
+  bash,
   args: [
     files('assert-command-compatibility.sh'),
-    shaula_exe,
-    shaula_fake_runtime_capture_helper,
+    build_root / 'shaula',
+    build_root / 'shaula-fake-capture',
   ],
   suite: ['contract'],
   timeout: 60,
 )
-
 test(
   'install-contract',
-  qa_bash_program,
-  args: [
-    files('assert-install-contract.sh'),
-    meson.project_source_root(),
-    meson.project_build_root(),
-  ],
+  bash,
+  args: [files('assert-install-contract.sh'), source_root, build_root],
   suite: ['contract'],
   timeout: 120,
 )
-
 test(
   'release-contract',
-  qa_bash_program,
-  args: [
-    files('assert-release-contract.sh'),
-    meson.project_source_root(),
-  ],
+  bash,
+  args: [files('assert-release-contract.sh'), source_root],
   suite: ['contract'],
   timeout: 30,
 )

@@ -1,0 +1,108 @@
+namespace shaula
+
+@derive(Copy, Eq)
+pub enum Class { Cli, Compositor, Ipc, Backend, Clipboard, Output, Unknown }
+
+@derive(Copy, Eq)
+pub enum Recovery { FailFast, RetryLimited, DegradeContinue, DegradeToPortal }
+
+/// One public error code: its default sentence, whether trying again can help
+/// and the process exit status. QA and scripts depend on every column.
+pub struct Fault {
+    pub code: str
+    pub message: str
+    pub retryable: bool
+    pub class: Class
+    pub recovery: Recovery
+    pub exit: u8
+}
+
+/// How a command stops: `main` prints it as the error envelope and exits with
+/// the status its code has in `faults`.
+pub struct Refused {
+    pub code: str
+    pub message: str
+    pub details: str = "{}"
+}
+
+pub fn refused(code: str, message: str) -> Refused { Refused { code: code.clone(), message: message.clone() } }
+
+/// The whole public inventory, in documented order.
+pub fn faults() -> Vec<Fault> {
+    [
+        Fault { code: "ERR_CLI_USAGE", message: "invalid CLI usage", retryable: false, class: .Cli, recovery: .FailFast, exit: 2 }
+        Fault { code: "ERR_UNSUPPORTED_COMPOSITOR", message: "unsupported compositor for shaula v1", retryable: false, class: .Compositor, recovery: .FailFast, exit: 10 }
+        Fault { code: "ERR_PREFLIGHT_ENV_NOT_READY", message: "wayland environment is not ready", retryable: true, class: .Compositor, recovery: .RetryLimited, exit: 11 }
+        Fault { code: "ERR_IPC_TIMEOUT", message: "IPC operation timed out", retryable: true, class: .Ipc, recovery: .RetryLimited, exit: 23 }
+        Fault { code: "ERR_CAPTURE_BACKEND_UNAVAILABLE", message: "capture backend unavailable", retryable: true, class: .Backend, recovery: .DegradeToPortal, exit: 30 }
+        Fault { code: "ERR_WINDOW_TARGET_UNRESOLVED", message: "window target could not be resolved", retryable: false, class: .Backend, recovery: .DegradeContinue, exit: 31 }
+        Fault { code: "ERR_CAPTURE_TIMEOUT", message: "capture operation timed out", retryable: true, class: .Backend, recovery: .RetryLimited, exit: 32 }
+        Fault { code: "ERR_CAPTURE_IN_PROGRESS", message: "another capture is already in progress", retryable: true, class: .Backend, recovery: .RetryLimited, exit: 46 }
+        Fault { code: "ERR_CAPTURE_PRECONDITION_TIMEOUT", message: "capture precondition timed out waiting for shell artifact guard", retryable: true, class: .Backend, recovery: .RetryLimited, exit: 35 }
+        Fault { code: "ERR_SELECTION_CANCELLED", message: "selection was cancelled by user", retryable: false, class: .Backend, recovery: .FailFast, exit: 33 }
+        Fault { code: "ERR_CAPTURE_MODE_UNSUPPORTED", message: "capture mode is unsupported by runtime capabilities", retryable: false, class: .Backend, recovery: .FailFast, exit: 34 }
+        Fault { code: "ERR_PREVIOUS_AREA_UNAVAILABLE", message: "previous area is unavailable", retryable: false, class: .Backend, recovery: .FailFast, exit: 39 }
+        Fault { code: "ERR_CLIPBOARD_UNAVAILABLE", message: "clipboard backend is unavailable", retryable: false, class: .Clipboard, recovery: .DegradeContinue, exit: 40 }
+        Fault { code: "ERR_OVERLAY_UNAVAILABLE", message: "overlay helper is unavailable", retryable: true, class: .Backend, recovery: .RetryLimited, exit: 36 }
+        Fault { code: "ERR_OVERLAY_TIMEOUT", message: "overlay helper timed out", retryable: true, class: .Backend, recovery: .RetryLimited, exit: 37 }
+        Fault { code: "ERR_OVERLAY_PROTOCOL_INVALID", message: "overlay helper produced invalid protocol payload", retryable: false, class: .Backend, recovery: .FailFast, exit: 38 }
+        Fault { code: "ERR_CLIPBOARD_IMPORT_INVALID", message: "clipboard image import failed", retryable: false, class: .Clipboard, recovery: .FailFast, exit: 41 }
+        Fault { code: "ERR_CLIPBOARD_COPY_FAILED", message: "clipboard image copy failed", retryable: false, class: .Clipboard, recovery: .FailFast, exit: 42 }
+        Fault { code: "ERR_PREVIEW_INPUT_INVALID", message: "preview input image is invalid", retryable: false, class: .Output, recovery: .FailFast, exit: 43 }
+        Fault { code: "ERR_PREVIEW_UNAVAILABLE", message: "preview helper is unavailable", retryable: true, class: .Backend, recovery: .RetryLimited, exit: 44 }
+        Fault { code: "ERR_SETTINGS_UNAVAILABLE", message: "settings helper is unavailable", retryable: true, class: .Backend, recovery: .RetryLimited, exit: 45 }
+        Fault { code: "ERR_HISTORY_STORE_UNAVAILABLE", message: "history store unavailable", retryable: false, class: .Output, recovery: .DegradeContinue, exit: 50 }
+        Fault { code: "ERR_HISTORY_ENTRY_NOT_FOUND", message: "history entry was not found", retryable: false, class: .Output, recovery: .FailFast, exit: 52 }
+        Fault { code: "ERR_OUTPUT_PATH_INVALID", message: "output path is not writable", retryable: false, class: .Output, recovery: .FailFast, exit: 51 }
+        Fault { code: "ERR_CONFIG_UNREADABLE", message: "configuration file is unreadable", retryable: false, class: .Output, recovery: .FailFast, exit: 60 }
+        Fault { code: "ERR_CONFIG_INVALID", message: "invalid configuration file", retryable: false, class: .Cli, recovery: .FailFast, exit: 61 }
+        Fault { code: "ERR_NIRI_KEYBIND_CONFLICT", message: "existing Niri keybind conflict detected", retryable: false, class: .Cli, recovery: .FailFast, exit: 62 }
+        Fault { code: "ERR_SHORTCUTS_UNSUPPORTED", message: "automatic global shortcuts are unsupported", retryable: false, class: .Backend, recovery: .DegradeContinue, exit: 63 }
+        Fault { code: "ERR_SHORTCUT_PERMISSION_DENIED", message: "desktop shortcut permission was denied", retryable: false, class: .Backend, recovery: .DegradeContinue, exit: 64 }
+        Fault { code: "ERR_SHORTCUT_PROVIDER_UNAVAILABLE", message: "shortcut provider is unavailable", retryable: true, class: .Backend, recovery: .RetryLimited, exit: 65 }
+        Fault { code: "ERR_SHORTCUT_SESSION_LOST", message: "shortcut portal session was lost", retryable: true, class: .Ipc, recovery: .RetryLimited, exit: 66 }
+        Fault { code: "ERR_SHORTCUT_CONFIGURATION_INVALID", message: "shortcut configuration is invalid", retryable: false, class: .Output, recovery: .FailFast, exit: 67 }
+        Fault { code: "ERR_UNKNOWN_UNMAPPED", message: "unmapped internal failure class", retryable: false, class: .Unknown, recovery: .FailFast, exit: 99 }
+    ]
+}
+
+/// The row for `code`. A code outside the inventory is ERR_UNKNOWN_UNMAPPED,
+/// the last row, so no failure leaves without an exit status.
+pub fn fault(code: str) -> Fault {
+    let last: Option<Fault> = .None
+    for f in move faults() {
+        if f.code == code { return f }
+        last = .Some(move f)
+    }
+    last.unwrap_or(Fault { code: "ERR_UNKNOWN_UNMAPPED", message: "", retryable: false, class: .Unknown, recovery: .FailFast, exit: 99 })
+}
+
+pub fn Class.token(c: Class) -> str {
+    match c {
+        .Cli => "cli"
+        .Compositor => "compositor"
+        .Ipc => "ipc"
+        .Backend => "backend"
+        .Clipboard => "clipboard"
+        .Output => "output"
+        .Unknown => "unknown"
+    }
+}
+
+pub fn Recovery.token(r: Recovery) -> str {
+    match r {
+        .FailFast => "fail_fast"
+        .RetryLimited => "retry_limited"
+        .DegradeContinue => "degrade_continue"
+        .DegradeToPortal => "degrade_to_portal"
+    }
+}
+
+test "33 codes, each with its own exit status" {
+    let all = faults()
+    assert all.len() == 33
+    let seen: Set<u8> = Set.new()
+    for f in all { assert seen.insert(f.exit) }
+    assert fault("ERR_CAPTURE_TIMEOUT").exit == 32
+    assert fault("nope").code == "ERR_UNKNOWN_UNMAPPED"
+}

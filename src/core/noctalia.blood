@@ -1,0 +1,499 @@
+namespace shaula
+
+/// What installing or removing the bar widget did. Noctalia 4 keeps its state
+/// in JSON files; Noctalia 5 changes it itself through `noctalia msg`.
+pub struct Widget {
+    pub version: u32
+    pub plugin_dir: str = ""
+    pub changed: bool = false
+    /// Where a copy the user had placed by hand went, if there was one.
+    pub moved: Option<str> = .None
+    pub plugins_json_skipped: bool = false
+    pub settings_json_skipped: bool = false
+}
+
+/// The reasons the widget can stay as it was.
+@derive(Copy, Eq)
+pub enum NoWidget { NotDetected, SourceUnavailable, InvalidState, Unmanaged, Io, NotRunning, Ipc }
+
+pub fn NoWidget.token(n: NoWidget) -> str {
+    match n {
+        .NotDetected => "not_detected"
+        .SourceUnavailable => "source_unavailable"
+        .InvalidState => "invalid_state"
+        .Unmanaged => "unmanaged_plugin"
+        .Io => "io_failed"
+        .NotRunning => "noctalia_not_running"
+        .Ipc => "noctalia_ipc_failed"
+    }
+}
+
+/// The same reason as a sentence for people.
+pub fn NoWidget.message(n: NoWidget) -> str {
+    match n {
+        .NotDetected => "Noctalia is not installed."
+        .SourceUnavailable => "The Shaula plugin files are missing from this installation."
+        .InvalidState => "Noctalia's settings could not be read, so they were left alone."
+        .Unmanaged => "A Shaula plugin that Shaula did not install is in the way."
+        .Io => "The Noctalia integration could not be changed."
+        .NotRunning => "Start Noctalia, then try again."
+        .Ipc => "Noctalia rejected the change."
+    }
+}
+
+/// Which Noctalia to work with, or 0. A running one wins, then an installed
+/// `noctalia` program (5), then Noctalia 4 files.
+/// `SHAULA_NOCTALIA_VERSION` forces the choice.
+pub fn noctalia_version() -> u32 needs { Sys } {
+    let has5 = find_tool("noctalia", []) is .Some(_)
+    let has4 = v4_present()
+    match std.sys.Env.var("SHAULA_NOCTALIA_VERSION") ?? "" {
+        "4" => { return if has4 { 4 } else { 0 } }
+        "5" => { return if has5 { 5 } else { 0 } }
+        _ => ()
+    }
+    if has5 && v5_source() is .Ok(_) { return 5 }
+    if has4 && v4_running() { return 4 }
+    if has5 { 5 } else if has4 { 4 } else { 0 }
+}
+
+pub fn noctalia_installed() -> bool needs { Sys } {
+    match noctalia_version() {
+        5 => v5_source() is .Ok(.Some(_)) && v5_enabled()
+        4 => is_file(std.path.join(v4_plugin_dir(), ".shaula-managed"))
+        _ => false
+    }
+}
+
+pub fn noctalia_install(dry: bool) -> Widget needs { Sys } fails { NoWidget } {
+    match noctalia_version() {
+        5 => v5_install(dry)?
+        4 => v4_install(dry)?
+        _ => fail NoWidget.NotDetected
+    }
+}
+
+pub fn noctalia_remove(dry: bool) -> Widget needs { Sys } fails { NoWidget } {
+    match noctalia_version() {
+        5 => v5_remove(dry)?
+        4 => v4_remove(dry)?
+        _ => fail NoWidget.NotDetected
+    }
+}
+
+/// The distributed plugin files: the override, the installed copy or the
+/// repository's, in that order, when they are all there.
+priv fn plugin_source(override: str, under: str, files: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoWidget } {
+    let tries: Vec<str> = [std.sys.Env.var(override) ?? ""]
+    if self_path() is .Some(me) {
+        tries.push(std.path.join(parent(parent(me)), "share/shaula/integrations/$under"))
+    }
+    tries.push("integrations/$under")
+    for dir in tries {
+        if !dir.is_empty() && files.all({ f => is_file(std.path.join(dir, f)) }) {
+            return std.sys.Fs.resolve(dir) ?? dir.clone()
+        }
+    }
+    fail NoWidget.SourceUnavailable
+}
+
+// Noctalia 5
+
+priv const PLUGIN: str = "fgonzalezurriola/shaula"
+priv const ENTRY: str = "fgonzalezurriola/shaula:widget"
+
+priv fn msg(args: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    let argv: Vec<str> = ["noctalia", "msg"]
+    for a in args { argv.push(a.clone()) }
+    output_of(argv)
+}
+
+priv fn change(dry: bool, args: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { NoWidget } {
+    if !dry && msg(args) is .None { fail NoWidget.Ipc }
+}
+
+/// Every quoted string in the TOML value `config-get` prints.
+priv fn quoted_strings(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let q = text.byte(i)
+        i += 1
+        if q != '\'' && q != '"' { continue }
+        let item: Vec<u8> = []
+        while i < text.len() && text.byte(i) != q {
+            if q == '"' && text.byte(i) == '\\' && i + 1 < text.len() { i += 1 }
+            item.push(text.byte(i))
+            i += 1
+        }
+        if i == text.len() { break }
+        i += 1
+        out.push(std.text.from_utf8_lossy(item.view_of()))
+    }
+    out
+}
+
+/// A list from Noctalia's configuration; one that is not set is empty.
+priv fn setting(path: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } {
+    quoted_strings(msg(["config-get", path.clone()]) ?? "")
+}
+
+/// Where the "shaula" plugin source points, if it exists. Fails NotRunning
+/// when no shell answers.
+priv fn v5_location() -> Option<str> needs { std.sys.Env, std.sys.Process } fails { NoWidget } {
+    let .Some(text) = msg(["plugins", "source", "list"]) else { fail NoWidget.NotRunning }
+    for line in text.lines() {
+        let f = line.trim().splitn(" ", 3)
+        if f.len() == 3 && f[0] == "shaula" && f[1] == "path" { return .Some(f[2].clone()) }
+    }
+    .None
+}
+
+priv fn v5_source() -> Result<Option<str>, NoWidget> needs { std.sys.Env, std.sys.Process } { try v5_location() }
+
+priv fn v5_enabled() -> bool needs { std.sys.Env, std.sys.Process } { setting("plugins.enabled").contains(PLUGIN) }
+
+/// Whether `name` can go in a TOML path without quotes.
+priv fn bare(name: str) -> bool {
+    !name.is_empty() && name.find_byte_from(0, { b => !std.text.is_ascii_alnum(b) && b != '-' && b != '_' }) is .None
+}
+
+priv fn is_shaula(entry: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    // A named instance points at its type through [widget.<name>].
+    entry == ENTRY || (bare(entry) && setting("widget.$entry.type") == [ENTRY.clone()])
+}
+
+/// Every bar section with its entries.
+priv fn layout() -> Vec<(str, str, Vec<str>)> needs { std.sys.Env, std.sys.Process } {
+    let out: Vec<(str, str, Vec<str>)> = []
+    for bar in setting("bar.order") {
+        if !bare(bar) { continue }
+        for s in ["start", "center", "end"] { out.push((bar.clone(), s.clone(), setting("bar.$bar.$s"))) }
+    }
+    out
+}
+
+priv fn store_section(dry: bool, bar: str, section: str, entries: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { NoWidget } {
+    change(dry, ["config-set", "bar.$bar.$section", list(entries)])?
+}
+
+priv fn place_path() -> str needs { std.sys.Env } { std.path.join(state_dir(), "shaula/noctalia-widget.ini") }
+
+/// Takes the widget out of every bar and remembers where the first one was,
+/// so the next install puts it back there.
+priv fn leave_bars(dry: bool) -> bool needs { Sys } fails { NoWidget } {
+    let changed = false
+    for at in layout() {
+        let kept: Vec<str> = []
+        for i in 0..at.2.len() {
+            if !is_shaula(at.2[i]) { kept.push(at.2[i].clone()); continue }
+            if !changed && !dry {
+                let ini = Ini.new()
+                ini.set("widget", "bar", at.0)
+                ini.set("widget", "section", at.1)
+                ini.set("widget", "index", "$i")
+                let _ = try ini.save(place_path())
+            }
+            changed = true
+        }
+        if kept.len() < at.2.len() { store_section(dry, at.0, at.1, kept)? }
+    }
+    changed
+}
+
+/// Adds the widget where the last removal found it, or at the end of the
+/// first bar. A layout without bars is left alone.
+priv fn join_bar(dry: bool) -> bool needs { Sys } fails { NoWidget } {
+    let all = layout()
+    for at in all {
+        for e in at.2 { if is_shaula(e) { return false } }
+    }
+    if all.is_empty() { return false }
+    let saved = Ini.load(place_path()) ?? Ini.new()
+    let bar = saved.get("widget", "bar") ?? ""
+    let back = !bar.is_empty() && all.any({ at => at.0 == bar })
+    if !back { bar = all[0].0.clone() }
+    let section = if back { saved.get("widget", "section") ?? "end" } else { "end" }
+    if !one_of(section, "start center end") { section = "end" }
+    for at in all {
+        if at.0 != bar || at.1 != section { continue }
+        let entries = at.2.clone()
+        let end = entries.len()
+        let index = if back { std.num.min(size_or(saved.get("widget", "index"), end), end) } else { end }
+        entries = inserted(entries, index, ENTRY)
+        store_section(dry, bar, section, entries)?
+    }
+    if !dry { let _ = try std.sys.Fs.remove(place_path()) }
+    true
+}
+
+priv fn inserted(items: Vec<str>, at: u64, item: str) -> Vec<str> {
+    let out = [i.clone() for i in items.view_of()[0..at]]
+    out.push(item.clone())
+    for i in items.view_of()[at..items.len()] { out.push(i.clone()) }
+    out
+}
+
+priv fn size_or(text: Option<str>, otherwise: u64) -> u64 { std.text.parse_u64(text ?? "") ?? otherwise }
+
+/// A plugin the user placed by hand with Shaula's id hides the installed one.
+/// It moves out of the directory Noctalia scans, since a backup next to it
+/// would load too.
+priv fn retire_copy(dry: bool) -> Option<str> needs { Sys } fails { NoWidget } {
+    let local = std.path.join(data_dir(), "noctalia/plugins/shaula")
+    let manifest = std.sys.Fs.read_text(std.path.join(local, "plugin.toml")) ?? ""
+    let ours = manifest.lines().any { l =>
+        let kv = l.split("=")
+        kv.len() > 1 && kv[0].trim() == "id" && quoted_strings(kv[1]) == [PLUGIN.clone()]
+    }
+    if !ours { return .None }
+    let dir = std.path.join(state_dir(), "shaula/backups")
+    let base = std.path.join(dir, "noctalia-plugin-${std.sys.Clock.wall().ns / 1_000_000_000}")
+    let to = base.clone()
+    let n: u64 = 1
+    while exists(to) { to = "$base-$n"; n += 1 }
+    if !dry {
+        try { make_dirs(dir, 0o700)?; std.sys.Fs.rename(local, to)? } catch { std.sys.IoError { .. } => fail NoWidget.Io }
+    }
+    .Some(to)
+}
+
+priv fn v5_install(dry: bool) -> Widget needs { Sys } fails { NoWidget } {
+    let root = plugin_source("SHAULA_NOCTALIA_V5_PLUGIN_SOURCE", "noctalia-v5",
+        ["shaula/plugin.toml", "shaula/widget.luau", "shaula/menu.luau"])?
+    let w = Widget { version: 5, plugin_dir: std.path.join(root, "shaula") }
+    // Adding a source again replaces its location, as when Shaula moves from
+    // ~/.local to a package.
+    if (v5_location()? ?? "") != root {
+        change(dry, ["plugins", "source", "add", "shaula", "path", root.clone()])?
+        w.changed = true
+    }
+    if !v5_enabled() {
+        change(dry, ["plugins", "enable", PLUGIN.clone()])?
+        w.changed = true
+    }
+    w.moved = retire_copy(dry)?
+    let joined = join_bar(dry)?
+    w.changed = w.changed || joined || w.moved is .Some(_)
+    w
+}
+
+priv fn v5_remove(dry: bool) -> Widget needs { Sys } fails { NoWidget } {
+    let at = v5_location()?
+    let w = Widget { version: 5, plugin_dir: if at is .Some(dir) { std.path.join(dir, "shaula") } else { "" } }
+    w.changed = leave_bars(dry)?
+    if v5_enabled() {
+        change(dry, ["plugins", "disable", PLUGIN.clone()])?
+        w.changed = true
+    }
+    if at is .Some(_) {
+        change(dry, ["plugins", "source", "remove", "shaula"])?
+        w.changed = true
+    }
+    w
+}
+
+// Noctalia 4
+
+priv fn v4_dir() -> str needs { std.sys.Env } { std.path.join(config_dir() ?? "/nonexistent", "noctalia") }
+priv fn v4_plugin_dir() -> str needs { std.sys.Env } { std.path.join(v4_dir(), "plugins/shaula") }
+priv fn v4_present() -> bool needs { std.sys.Env, std.sys.Fs } { is_dir(v4_dir()) }
+
+/// Noctalia 4 runs as `qs -c noctalia-shell` (or `quickshell`).
+priv fn v4_running() -> bool needs { std.sys.Fs } {
+    let me = "Uid:\t${uid()}\t"
+    for e in std.sys.Fs.list("/proc") ?? [] {
+        if e.name.is_empty() || !std.text.is_ascii_digit(e.name.byte(0)) { continue }
+        let args = std.text.from_utf8_lossy((std.sys.Fs.read("/proc/${e.name}/cmdline") ?? []).view_of()).split("\0")
+        let program = base(args[0])
+        if (program == "qs" || program == "quickshell") && args.any({ a => a.contains("noctalia-shell") })
+            && (std.sys.Fs.read_text("/proc/${e.name}/status") ?? "").contains(me) { return true }
+    }
+    false
+}
+
+priv const V4_FILES: str = "manifest.json BarWidget.qml README.md"
+
+/// `v` as an object with `key` set to `value`, at its old place or at the end.
+priv fn with(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    let done = false
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let same = keys[i] == key
+            out.push(keys[i], if same { value.clone() } else { values[i].clone() })
+            done = done || same
+        }
+    }
+    if !done { out.push(key, value) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+priv fn without(v: std.json.Value, key: str) -> std.json.Value {
+    let out = std.json.object()
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] != key { out.push(keys[i], values[i]) } }
+    }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+priv fn json_list(items: Vec<std.json.Value>) -> std.json.Value {
+    std.json.Value.parse(array([i.encode() for i in items])) ?? std.json.Value.Null
+}
+
+priv fn members(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+/// The member `key`, or null.
+priv fn child(v: std.json.Value, key: str) -> std.json.Value {
+    match v.get_view(key) {
+        .Some(x) => x.to_owned()
+        .None => std.json.Value.Null
+    }
+}
+
+priv fn is_widget(v: std.json.Value) -> bool { child(v, "id").as_str() == .Some("plugin:shaula") }
+
+priv fn parse_file(path: str) -> std.json.Value needs { std.sys.Fs } fails { NoWidget } {
+    let v = std.json.Value.parse(std.sys.Fs.read_text(path) ?? "") ?? std.json.Value.Null
+    if v.is_object() { v } else { fail NoWidget.InvalidState }
+}
+
+/// The two JSON files as they must be, or `.None` for one that is not there.
+/// Everything is validated here, before anything is written.
+priv fn v4_plan(install: bool) -> (Option<std.json.Value>, Option<std.json.Value>) needs { Sys } fails { NoWidget } {
+    let plugins: Option<std.json.Value> = .None
+    let path = std.path.join(v4_dir(), "plugins.json")
+    if exists(path) {
+        let root = parse_file(path)?
+        let states = child(root, "states")
+        if child(root, "version").as_i64() != .Some(2) || !states.is_object() { fail NoWidget.InvalidState }
+        if install {
+            let state = child(states, "shaula")
+            if !state.is_null() && !state.is_object() { fail NoWidget.InvalidState }
+            state = with(state, "enabled", .Bool(true))
+            if state.get_view("sourceUrl") is .None { state = with(state, "sourceUrl", .Str("local")) }
+            states = with(states, "shaula", state)
+        } else {
+            states = without(states, "shaula")
+        }
+        plugins = .Some(with(root, "states", states))
+    }
+    let settings: Option<std.json.Value> = .None
+    let file = std.path.join(v4_dir(), "settings.json")
+    if exists(file) {
+        let root = parse_file(file)?
+        let bar = child(root, "bar")
+        let widgets = child(bar, "widgets")
+        if !widgets.is_object() { fail NoWidget.InvalidState }
+        for side in ["left", "center", "right"] {
+            let v = child(widgets, side)
+            if v.is_null() { widgets = with(widgets, side, json_list([])) } else if !v.is_array() { fail NoWidget.InvalidState }
+        }
+        widgets = if install { v4_place(file, widgets) } else { v4_unplace(widgets) }
+        settings = .Some(with(root, "bar", with(bar, "widgets", widgets)))
+    }
+    (plugins, settings)
+}
+
+priv fn v4_unplace(widgets: std.json.Value) -> std.json.Value {
+    let out = widgets.clone()
+    for side in ["left", "center", "right"] {
+        out = with(out, side, json_list(members(child(widgets, side)).filter { w => !is_widget(w) }))
+    }
+    out
+}
+
+/// Puts the widget back where the newest settings backup has it, with its
+/// options, or at the end of the right side.
+priv fn v4_place(file: str, widgets: std.json.Value) -> std.json.Value needs { std.sys.Fs } {
+    for side in ["left", "center", "right"] {
+        if members(child(widgets, side)).any({ w => is_widget(w) }) { return widgets.clone() }
+    }
+    for backup in backups_of(file) {
+        let old = child(child(parse_file(backup) ?? std.json.Value.Null, "bar"), "widgets")
+        for side in ["left", "center", "right"] {
+            let had = members(child(old, side))
+            let .Some(i) = had.find_index({ w => is_widget(w) }) else { continue }
+            let now = members(child(widgets, side))
+            let at = std.num.min(i, now.len())
+            let rest = [w.clone() for w in now.view_of()[at..now.len()]]
+            now.truncate(at)
+            now.push(had[i].clone())
+            now.append_move(move rest)
+            return with(widgets, side, json_list(now))
+        }
+    }
+    let right = members(child(widgets, "right"))
+    right.push(with(std.json.Value.Null, "id", .Str("plugin:shaula")))
+    with(widgets, "right", json_list(right))
+}
+
+/// Writes the planned value when it differs from the file's. The user's file
+/// is not rewritten just to change its spacing.
+priv fn v4_store(name: str, plan: Option<std.json.Value>, dry: bool) -> bool needs { Sys } fails { NoWidget } {
+    let .Some(v) = plan else { return false }
+    let path = std.path.join(v4_dir(), name)
+    if parse_file(path)? == v { return false }
+    if !dry {
+        let text = std.json.format_pretty(v.encode()) ?? { fail NoWidget.Io }
+        try { let _ = replace_file(path, "$text\n")? } catch { std.sys.IoError { .. } => fail NoWidget.Io }
+    }
+    true
+}
+
+priv fn v4_install(dry: bool) -> Widget needs { Sys } fails { NoWidget } {
+    let source = plugin_source("SHAULA_NOCTALIA_PLUGIN_SOURCE", "noctalia/shaula", V4_FILES.split(" "))?
+    let (plugins, settings) = v4_plan(true)?
+    let to = v4_plugin_dir()
+    let w = Widget { version: 4, plugin_dir: to.clone(), plugins_json_skipped: plugins is .None, settings_json_skipped: settings is .None }
+    let marked = is_file(std.path.join(to, ".shaula-managed"))
+    if exists(to) && !marked { fail NoWidget.Unmanaged }
+    let same = marked && V4_FILES.split(" ").all({ f =>
+        (try std.sys.Fs.read(std.path.join(source, f))).ok() == (try std.sys.Fs.read(std.path.join(to, f))).ok()
+    })
+    if !same {
+        w.changed = true
+        if !dry { try { v4_copy(source, to)? } catch { std.sys.IoError { .. } => fail NoWidget.Io } }
+    }
+    let a = v4_store("plugins.json", plugins, dry)?
+    let b = v4_store("settings.json", settings, dry)?
+    w.changed = w.changed || a || b
+    w
+}
+
+/// The new files are complete in a directory of their own before they take
+/// the place of the old ones.
+priv fn v4_copy(source: str, to: str) needs { Sys } fails { std.sys.IoError } {
+    let temporary = "$to.shaula-tmp.${std.sys.Process.pid()}"
+    make_dirs(temporary, 0o700)?
+    for f in V4_FILES.split(" ") {
+        let _ = std.sys.Fs.copy_file(std.path.join(source, f), std.path.join(temporary, f))?
+    }
+    put_file(std.path.join(temporary, ".shaula-managed"), "installed-by=shaula\n")?
+    if exists(to) { std.sys.Fs.rename(to, backup_path(to))? }
+    std.sys.Fs.rename(temporary, to)?
+}
+
+priv fn v4_remove(dry: bool) -> Widget needs { Sys } fails { NoWidget } {
+    let dir = v4_plugin_dir()
+    let there = exists(dir)
+    if there && !is_file(std.path.join(dir, ".shaula-managed")) { fail NoWidget.Unmanaged }
+    let (plugins, settings) = v4_plan(false)?
+    let w = Widget { version: 4, plugin_dir: dir.clone(), plugins_json_skipped: plugins is .None, settings_json_skipped: settings is .None }
+    let a = v4_store("plugins.json", plugins, dry)?
+    let b = v4_store("settings.json", settings, dry)?
+    if there && !dry {
+        try { std.sys.Fs.rename(dir, backup_path(dir))? } catch { std.sys.IoError { .. } => fail NoWidget.Io }
+    }
+    w.changed = there || a || b
+    w
+}
+
+test "strings Noctalia prints" {
+    assert quoted_strings("[ 'a', \"b\\\"c\" ]") == ["a", "b\"c"]
+    assert quoted_strings("nothing") == []
+}

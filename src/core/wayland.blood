@@ -1,0 +1,316 @@
+namespace shaula
+
+/// One monitor as the compositor places it, in logical pixels.
+pub struct Output {
+    pub name: str = ""
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub width: i32 = 0
+    pub height: i32 = 0
+    pub scale: f64 = 1.0
+    priv id: u32 = 0
+    priv xdg: u32 = 0
+    priv mode_w: i32 = 0
+    priv mode_h: i32 = 0
+    priv turned: bool = false
+    priv factor: i32 = 1
+    priv logical: bool = false
+}
+
+/// What the compositor offers, from its own list of protocols.
+pub struct Wayland {
+    pub layer_shell: bool
+    pub wlr_screencopy: bool
+    pub ext_image_copy: bool
+    pub outputs: Vec<Output>
+}
+
+priv const PROBE_NS: u64 = 2_000_000_000
+priv const ACTIVE_NS: u64 = 500_000_000
+
+/// A connection that speaks just enough of the protocol to ask questions, so
+/// the program needs no Wayland library. Object 1 is the display and 2 the
+/// registry; `outputs` have the first new ids and tell their events apart by them.
+priv struct Client {
+    wire: Wire
+    next: u32
+    globals: Vec<(str, u32, u32)>
+    outputs: Vec<Output>
+    synced: u32 = 0
+    layer: u32 = 0
+    surface: u32 = 0
+    configured: bool = false
+    closed: bool = false
+    entered: u32 = 0
+}
+
+/// One request: its arguments are added in order and `sent` puts the size in.
+priv struct Request { bytes: std.bytes.Bytes }
+
+priv fn request(object: u32, opcode: u32) -> Request {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(object)
+    b.push_u32_le(opcode)
+    Request { bytes: b }
+}
+
+priv fn Request.u32(move r: Request, v: u32) -> Request { r.bytes.push_u32_le(v); r }
+priv fn Request.i32(move r: Request, v: i32) -> Request { r.bytes.push_u32_le(v.to_u32()); r }
+
+priv fn Request.text(move r: Request, s: str) -> Request {
+    r.bytes.push_u32_le((s.len() + 1).to_u32())
+    r.bytes.push_str(s)
+    r.bytes.push_byte(0)
+    while r.bytes.len() % 4 != 0 { r.bytes.push_byte(0) }
+    r
+}
+
+priv fn Client.ask(c: Client, move r: Request) needs { Sys } fails { Lost } {
+    let head = std.bytes.load_u32_le(r.bytes.view_of(), 4)
+    r.bytes.put_u32_le(4, (r.bytes.len().to_u32() << 16) | head)
+    c.wire.send(r.bytes.view_of())?
+}
+
+priv fn Client.id(mut c: Client) -> u32 {
+    c.next += 1
+    c.next - 1
+}
+
+/// The arguments of an event, read from left to right. A short event reads as
+/// zeros instead of failing: this client only looks at values it can check.
+priv struct Args { bytes: Vec<u8>, at: u64 }
+
+priv fn Args.u32(mut a: Args) -> u32 {
+    if a.at + 4 > a.bytes.len() { return 0 }
+    a.at += 4
+    std.bytes.load_u32_le(a.bytes.view_of(), a.at - 4)
+}
+
+priv fn Args.i32(mut a: Args) -> i32 { a.u32().to_i32() }
+
+priv fn Args.text(mut a: Args) -> str {
+    let n = a.u32().to_u64()
+    if n == 0 || a.at + n > a.bytes.len() { return "" }
+    let s = std.text.from_utf8_lossy(a.bytes.view_of()[a.at..a.at + n - 1])
+    a.at += (n + 3) / 4 * 4
+    s
+}
+
+priv fn Client.open(display: str, limit_ns: u64) -> Client needs { Sys } fails { Lost } {
+    let path = if std.path.is_abs(display) { display.clone() } else {
+        std.path.join(std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "/nonexistent", display)
+    }
+    let c = Client { wire: Wire.open(path, limit_ns)?, next: 3, globals: [], outputs: [] }
+    match (try c.greet()) {
+        .Ok(_) => move c
+        .Err(e) => {
+            c.close()
+            fail e
+        }
+    }
+}
+
+priv fn Client.close(move c: Client) needs { Sys } {
+    let Client { wire, .. } = move c
+    wire.close()
+}
+
+/// Learns the globals and, with them, everything about the outputs.
+priv fn Client.greet(mut c: Client) needs { Sys } fails { Lost } {
+    c.ask(request(1, 1).u32(2))?
+    c.sync()?
+    let all = c.globals.clone()
+    for g in all {
+        if g.0 != "wl_output" { continue }
+        let id = c.bind(g, 4)?
+        c.outputs.push(Output { id })
+    }
+    if c.global("zxdg_output_manager_v1") is .Some(g) {
+        let manager = c.bind(g, 3)?
+        for i in 0..c.outputs.len() {
+            let xdg = c.id()
+            c.ask(request(manager, 1).u32(xdg).u32(c.outputs[i].id))?
+            c.outputs[i].xdg = xdg
+        }
+    }
+    c.sync()?
+    for o in mut c.outputs { o.finish() }
+}
+
+/// Compositors without xdg-output only report pixels; the logical size is
+/// worked out from them.
+priv fn Output.finish(mut o: Output) {
+    let w = if o.turned { o.mode_h } else { o.mode_w }
+    let h = if o.turned { o.mode_w } else { o.mode_h }
+    let factor = std.num.max(o.factor, 1)
+    if !o.logical {
+        o.width = w / factor
+        o.height = h / factor
+    }
+    o.scale = if o.width > 0 && w > 0 { w.to_f64() / o.width.to_f64() } else { factor.to_f64() }
+}
+
+priv fn Client.global(c: Client, name: str) -> Option<(str, u32, u32)> {
+    for g in c.globals { if g.0 == name { return .Some(g.clone()) } }
+    .None
+}
+
+priv fn Client.bind(mut c: Client, g: (str, u32, u32), newest: u32) -> u32 needs { Sys } fails { Lost } {
+    let id = c.id()
+    c.ask(request(2, 0).u32(g.1).text(g.0).u32(std.num.min(g.2, newest)).u32(id))?
+    id
+}
+
+/// Waits until the compositor has answered everything asked so far.
+priv fn Client.sync(mut c: Client) needs { Sys } fails { Lost } {
+    let callback = c.id()
+    c.ask(request(1, 0).u32(callback))?
+    while c.synced != callback { c.event()? }
+}
+
+/// Reads one event and keeps what it says.
+priv fn Client.event(mut c: Client) needs { Sys } fails { Lost } {
+    c.wire.need(8)?
+    let object = std.bytes.load_u32_le(c.wire.got.view_of(), 0)
+    let head = std.bytes.load_u32_le(c.wire.got.view_of(), 4)
+    let size = (head >> 16).to_u64()
+    if size < 8 { fail Lost { why: "malformed event" } }
+    c.wire.need(size)?
+    let a = Args { bytes: c.wire.got.view_range(8, size).to_vec(), at: 0 }
+    c.wire.got.consume(size)
+    let opcode = head & 0xffff
+    if object == 1 {
+        if opcode == 0 { fail Lost { why: "the compositor refused a request" } }
+        return
+    }
+    if object == 2 {
+        if opcode == 0 {
+            let name = a.u32()
+            let interface = a.text()
+            c.globals.push((interface, name, a.u32()))
+        }
+        return
+    }
+    if object == c.layer && c.layer != 0 {
+        if opcode == 0 {
+            c.ask(request(c.layer, 6).u32(a.u32()))?
+            c.configured = true
+        } else { c.closed = true }
+        return
+    }
+    if object == c.surface && c.surface != 0 {
+        if opcode == 0 && c.entered == 0 { c.entered = a.u32() }
+        return
+    }
+    for i in 0..c.outputs.len() {
+        if c.outputs[i].id == object { c.outputs[i].core_event(opcode, mut a); return }
+        if c.outputs[i].xdg == object { c.outputs[i].xdg_event(opcode, mut a); return }
+    }
+    // Only sync callbacks are left: nothing else this client makes has events.
+    if opcode == 0 { c.synced = object }
+}
+
+priv fn Output.core_event(mut o: Output, opcode: u32, mut a: Args) {
+    match opcode {
+        0 => {
+            o.x = a.i32()
+            o.y = a.i32()
+            for _ in 0..3 { let _ = a.u32() }
+            let _ = a.text()
+            let _ = a.text()
+            o.turned = a.u32() % 2 == 1
+        }
+        1 => {
+            if a.u32() & 1 == 1 {
+                o.mode_w = a.i32()
+                o.mode_h = a.i32()
+            }
+        }
+        3 => { o.factor = a.i32() }
+        4 => { o.name = a.text() }
+        _ => ()
+    }
+}
+
+priv fn Output.xdg_event(mut o: Output, opcode: u32, mut a: Args) {
+    match opcode {
+        0 => {
+            o.x = a.i32()
+            o.y = a.i32()
+        }
+        1 => {
+            o.width = a.i32()
+            o.height = a.i32()
+            o.logical = o.width > 0 && o.height > 0
+        }
+        // Compositors with wl_output older than version 4 only name outputs here.
+        3 => { if o.name.is_empty() { o.name = a.text() } }
+        _ => ()
+    }
+}
+
+/// Asks the compositor at `display` what it can do; `.None` when none answers.
+pub fn wayland(display: Option<str>) -> Option<Wayland> needs { Sys } {
+    let .Some(name) = display else { return .None }
+    let .Ok(c) = (try Client.open(name, PROBE_NS)) else { return .None }
+    let has = [g.0.clone() for g in c.globals]
+    let out = Wayland {
+        layer_shell: has.contains("zwlr_layer_shell_v1")
+        wlr_screencopy: has.contains("zwlr_screencopy_manager_v1")
+        ext_image_copy: has.contains("ext_image_copy_capture_manager_v1") && has.contains("ext_output_image_capture_source_manager_v1")
+        outputs: c.outputs.clone()
+    }
+    c.close()
+    .Some(out)
+}
+
+/// The output the compositor puts new surfaces on, which is the active one.
+/// With several outputs it is found by showing one transparent pixel for a
+/// moment. `.None` when the compositor cannot tell.
+pub fn active_output(display: Option<str>) -> Option<str> needs { Sys } {
+    let .Some(at) = display else { return .None }
+    let .Ok(c) = (try Client.open(at, ACTIVE_NS)) else { return .None }
+    if c.outputs.len() > 1 { let _ = try c.show_pixel() }
+    let name: Option<str> = .None
+    for o in c.outputs {
+        if (c.outputs.len() == 1 || (c.entered != 0 && o.id == c.entered)) && !o.name.is_empty() { name = .Some(o.name.clone()) }
+    }
+    c.close()
+    name
+}
+
+priv fn Client.show_pixel(mut c: Client) needs { Sys } fails { Lost } {
+    let .Some(compositor) = c.global("wl_compositor") else { return }
+    let .Some(shell) = c.global("zwlr_layer_shell_v1") else { return }
+    let .Some(pixels) = c.global("wp_single_pixel_buffer_manager_v1") else { return }
+    let compositor_id = c.bind(compositor, 1)?
+    let shell_id = c.bind(shell, 1)?
+    let pixels_id = c.bind(pixels, 1)?
+    let buffer = c.id()
+    c.ask(request(pixels_id, 1).u32(buffer).u32(0).u32(0).u32(0).u32(0))?
+    let surface = c.id()
+    c.ask(request(compositor_id, 0).u32(surface))?
+    c.surface = surface
+    // The overlay layer matters: scene-graph compositors send no `enter` for a
+    // surface hidden behind another one.
+    let layer = c.id()
+    c.ask(request(shell_id, 0).u32(layer).u32(surface).u32(0).u32(3).text("shaula-active-output"))?
+    c.layer = layer
+    c.ask(request(layer, 0).u32(1).u32(1))?
+    c.ask(request(layer, 2).i32(-1))?
+    let nothing = c.id()
+    c.ask(request(compositor_id, 1).u32(nothing))?
+    c.ask(request(surface, 5).u32(nothing))?
+    c.ask(request(surface, 6))?
+    while !c.configured && !c.closed { c.event()? }
+    if !c.closed {
+        c.ask(request(surface, 1).u32(buffer).i32(0).i32(0))?
+        c.ask(request(surface, 2).i32(0).i32(0).i32(1).i32(1))?
+        c.ask(request(surface, 6))?
+        while c.entered == 0 && !c.closed { c.event()? }
+    }
+    // Gone before the caller captures the screen.
+    c.ask(request(layer, 7))?
+    c.ask(request(surface, 0))?
+    c.sync()?
+}

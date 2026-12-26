@@ -13,7 +13,7 @@ Supporting docs:
 - [Wayland/Niri Integration](wayland-niri-integration.md)
 - [Testing](testing.md)
 - [Delivery Phases](phases.md)
-- [C Implementation Contract](c-implementation.md) - active ownership,
-  interface, safety, and verification rules.
+- [Blood Implementation Contract](blood-implementation.md) - rules for packages,
+  effects, foreign code, resources, and verification.
 
 The folder is intentionally split into product direction and technical contracts. Keep the product doc opinionated and short, and keep the contract docs deterministic.

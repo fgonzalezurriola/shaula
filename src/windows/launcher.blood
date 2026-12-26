@@ -1,0 +1,103 @@
+namespace shaula.launcher
+
+/// A row of the menu. The program is never run through a shell.
+struct Entry { label: str, icon: str, run: str }
+
+/// The captures carry no after-capture flags: config.toml decides whether
+/// they are copied, saved or previewed. They are in the order of
+/// `shaula.ACTIONS`, whose shortcuts they show.
+const ENTRIES: [Entry; 7] = [
+    Entry { label: "Quick Capture", icon: "camera-photo-symbolic", run: "capture quick --json" }
+    Entry { label: "Capture Area", icon: "selection-mode-symbolic", run: "capture area --json" }
+    Entry { label: "Capture Fullscreen", icon: "video-display-symbolic", run: "capture fullscreen --json" }
+    Entry { label: "Capture All Screens", icon: "view-grid-symbolic", run: "capture all-screens --json" }
+    Entry { label: "Settings", icon: "emblem-system-symbolic", run: "settings" }
+    Entry { label: "Open Screenshots Folder", icon: "folder-open-symbolic", run: "directory screenshots --open" }
+    Entry { label: "Report a Problem", icon: "dialog-warning-symbolic", run: "" }
+]
+const ISSUES: str = "https://github.com/fgonzalezurriola/shaula/issues"
+
+enum Act { Show, Leave, Pick(u64), Go(u64) }
+
+/// Shows the menu until something is chosen. Exits 45 without a display.
+pub fn main() -> u8 needs { shaula.Sys } {
+    provide { ui.Gtk, std.Unsafe } { run() }
+}
+
+priv fn run() -> u8 needs { shaula.Sys, ui.Gtk, std.Unsafe } {
+    let args = std.os.args()
+    let program = if args.len() > 0 && !args[0].is_empty() { args[0].clone() } else { "shaula" }
+    let .Some(desk) = ui.open_desk<Act>() else { return 45 }
+    let .Some(app) = desk.only("dev.shaula.launcher", .Show) else { return 0 }
+    let (window, status) = build(mut desk, app)
+    loop {
+        let (act, _) = desk.next()
+        match act {
+            .Show => ui.Gtk.window_present(window)
+            .Leave => break 0
+            .Pick(i) => {
+                // The compositor must drop this window before a capture sees it.
+                window.show(false)
+                desk.after(150, .Go(i))
+            }
+            .Go(i) => {
+                let e = ENTRIES[i]
+                let argv: Vec<str> = if e.run.is_empty() { ["xdg-open", ISSUES] } else { [program.clone()] }
+                for word in e.run.split(" ") { if !word.is_empty() { argv.push(word.clone()) } }
+                if shaula.launch(argv, []) { break 0 }
+                ui.Gtk.label_text(status, ui.z("Could not start ${argv[0]}."))
+                status.show(true)
+                window.show(true)
+                ui.Gtk.window_present(window)
+            }
+        }
+    }
+}
+
+priv fn build(mut d: ui.Desk<Act>, app: ui.Obj) -> (ui.Obj, ui.Obj) needs { shaula.Sys, ui.Gtk } {
+    ui.Gtk.set_flag(ui.Gtk.settings(), ui.z("gtk-enable-animations"), 0, 0)
+    ui.style(CSS)
+    let w = ui.Gtk.app_window(app)
+    ui.Gtk.window_title(w, ui.z("Shaula"))
+    ui.Gtk.window_size(w, 390, -1)
+    ui.Gtk.window_resizable(w, false)
+    ui.Gtk.window_icon(w, ui.z("shaula"))
+    d.close(w, .Leave)
+
+    let header = ui.row(10).class("launcher-header").with(ui.icon("shaula", 32)).with(ui.label("Shaula").class("launcher-title"))
+    let root = ui.column(0).class("launcher-root").margin(10, 10).with(header).with(line())
+    let s = shaula.shortcuts()
+    for i in 0u64..7 {
+        if i == 4 { let _ = root.with(line()) }
+        let e = ENTRIES[i]
+        let row = ui.row(12).with(ui.icon(e.icon, 18).class("launcher-action-icon")).with(ui.text(e.label, false).wide())
+        if s.state is .Active && i < 4 && i < s.triggers.len() && !s.triggers[i].is_empty() {
+            let _ = row.with(ui.label(s.triggers[i]).class("launcher-shortcut"))
+        }
+        let b = ui.Gtk.button().class("launcher-action").wide()
+        ui.Gtk.button_child(b, row)
+        let _ = root.with(d.click(b, .Pick(i)))
+    }
+    let status = ui.text("", true).class("launcher-error")
+    ui.Gtk.margin_top(status, 8)
+    status.show(false)
+    ui.Gtk.window_child(w, root.with(status))
+    ui.Gtk.window_present(w)
+    (w, status)
+}
+
+priv fn line() -> ui.Obj needs { ui.Gtk } { ui.Gtk.separator(0).margin(0, 6) }
+
+const CSS: str = "
+.launcher-root { background: #171717; color: #f4f1ed; }
+.launcher-header { min-height: 42px; padding: 2px 8px; }
+.launcher-title { color: #ff7a1a; font-size: 22px; font-weight: 800; }
+.launcher-action { min-height: 42px; padding: 0 10px; border: 0; border-radius: 0; background: transparent; color: #f4f1ed; box-shadow: none; }
+.launcher-action:hover { background: #2b2b2b; box-shadow: inset 3px 0 #ff7a1a; }
+.launcher-action:active { background: #383838; }
+.launcher-action-icon { color: #d7d7d7; }
+.launcher-action:hover .launcher-action-icon { color: #ff7a1a; }
+.launcher-shortcut { color: #9c9c9c; font-size: 12px; }
+.launcher-error { color: #ff7676; font-size: 12px; padding: 0 8px; }
+separator { background: #3a3a3a; min-height: 1px; }
+"

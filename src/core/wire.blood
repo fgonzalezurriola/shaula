@@ -1,0 +1,61 @@
+namespace shaula
+
+/// A local socket whose every read gives up at the same moment, so a program
+/// that stopped answering can never hang this one.
+pub struct Wire {
+    priv fd: std.os.Fd
+    priv poller: std.sys.Poller
+    /// On the monotonic clock.
+    pub deadline: u64
+    pub got: std.bytes.Bytes
+}
+
+/// The other side is gone, too slow or not making sense.
+pub struct Lost { pub why: str }
+
+pub fn Wire.open(path: str, limit_ns: u64) -> Wire needs { Sys } fails { Lost } {
+    let fd = std.sys.Unix.connect(path) ?? { fail Lost { why: "$path does not answer" } }
+    let opened: Option<std.sys.Poller> = try std.sys.Poll.open()
+    let .Some(poller) = opened else {
+        std.sys.close_quiet(move fd)
+        fail Lost { why: "polling is unavailable" }
+    }
+    if (try std.sys.Poll.register(mut poller, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))) is .Err(_) {
+        std.sys.close_quiet(move fd)
+        let _ = try std.sys.Poll.close(mut poller)
+        fail Lost { why: "polling is unavailable" }
+    }
+    Wire { fd: move fd, poller, deadline: std.sys.Clock.now() + limit_ns, got: std.bytes.Bytes.new() }
+}
+
+pub fn Wire.close(move w: Wire) needs { Sys } {
+    let Wire { fd, poller, .. } = move w
+    let _ = try std.sys.Poll.close(mut poller)
+    std.sys.close_quiet(move fd)
+}
+
+pub fn Wire.send(w: Wire, bytes: [u8]) needs { Sys } fails { Lost } {
+    std.sys.Net.send(w.fd, bytes) ?? { fail Lost { why: "the connection was closed" } }
+}
+
+/// Moves the deadline to `limit_ns` from now.
+pub fn Wire.within(mut w: Wire, limit_ns: u64) needs { std.sys.Clock } { w.deadline = std.sys.Clock.now() + limit_ns }
+
+/// Waits for bytes until the deadline. False when it passed without any.
+pub fn Wire.wait(mut w: Wire) -> bool needs { Sys } fails { Lost } {
+    let now = std.sys.Clock.now()
+    if now >= w.deadline { return false }
+    let events: Vec<std.sys.PollEvent> = []
+    let n = std.sys.Poll.wait(mut w.poller, mut events, .Some(w.deadline - now)) ?? { fail Lost { why: "polling failed" } }
+    if n == 0 { return false }
+    let read = std.sys.Net.recv_upto(w.fd, mut w.got, 65536) ?? { fail Lost { why: "the connection was closed" } }
+    if read == 0 { fail Lost { why: "the connection was closed" } }
+    true
+}
+
+/// Reads until `n` bytes are there.
+pub fn Wire.need(mut w: Wire, n: u64) needs { Sys } fails { Lost } {
+    while w.got.len() < n {
+        if !w.wait()? { fail Lost { why: "timed out" } }
+    }
+}

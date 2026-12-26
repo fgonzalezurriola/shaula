@@ -1,0 +1,213 @@
+namespace shaula.cli
+
+const SETUP_HELP: str = "Usage: shaula setup [--yes] [--shortcuts|--no-shortcuts] [--niri] [--noctalia] [--no-integrations] [--no-niri] [--no-noctalia] [--remove] [--dry-run]\n"
+
+/// Whether to add a part: not said, asked for, or ruled out with a flag.
+@derive(Copy, Eq)
+enum Say { Open, Yes, No }
+
+struct Choices {
+    yes: bool = false
+    integrations: bool = true
+    niri: Say = .Open
+    noctalia: Say = .Open
+    shortcuts: Say = .Open
+    remove: bool = false
+    dry: bool = false
+}
+
+/// One line of the report: what happened, to what, and a detail.
+fn report(status: str, subject: str, detail: str) needs { Host } {
+    shaula.say(if detail.is_empty() { "$status: $subject\n" } else { "$status: $subject ($detail)\n" })
+}
+
+fn choices(args: Vec<str>) -> Option<Choices> {
+    let c = Choices {}
+    for a in args {
+        match a {
+            "--yes" => { c.yes = true }
+            "--no-integrations" => { c.integrations = false }
+            // Ruling a part out wins over asking for it, in any order.
+            "--niri" => { if !(c.niri is .No) { c.niri = .Yes } }
+            "--noctalia" => { if !(c.noctalia is .No) { c.noctalia = .Yes } }
+            "--no-niri" => { c.niri = .No }
+            "--no-noctalia" => { c.noctalia = .No }
+            "--shortcuts" => {
+                if c.shortcuts is .No { return .None }
+                c.shortcuts = .Yes
+            }
+            "--no-shortcuts" => {
+                if c.shortcuts is .Yes { return .None }
+                c.shortcuts = .No
+            }
+            "--remove" => { c.remove = true }
+            "--dry-run" => { c.dry = true }
+            _ => { return .None }
+        }
+    }
+    .Some(c)
+}
+
+/// Asks on the terminal itself, so it works with the output redirected.
+/// `.None` when there is no terminal.
+fn ask(question: str, otherwise: bool) -> Option<bool> needs { Host } {
+    let .Ok(tty) = (try std.sys.Fs.open("/dev/tty", .ReadWrite)) else { return .None }
+    let got = std.bytes.Bytes.new()
+    let _ = try std.sys.Fs.write_all(tty, "$question ${if otherwise { "[Y/n]" } else { "[y/N]" }} ")
+    let n = std.sys.Fs.read_some(tty, mut got) ?? 0
+    std.sys.close_quiet(move tty)
+    if n == 0 { return .Some(false) }
+    let first = got.byte(0)
+    .Some(first == 'y' || first == 'Y' || (otherwise && first == '\n'))
+}
+
+/// What Niri needs to know at the end of a setup.
+struct Reload { needed: bool = false }
+
+/// The managed block is on disk either way, so a failed reload is only advice.
+fn Reload.run(r: Reload, path: Option<str>) needs { Host } {
+    if !r.needed { return }
+    if path is .Some(p) && shaula.niri_reload(p) { report("reloaded", "Niri config", p); return }
+    report("reload needed", "Niri config", "run `niri validate && niri msg action load-config-file`")
+}
+
+fn done_word(changed: bool, c: Choices, would: str, did: str) -> str {
+    if !changed { "unchanged" } else if c.dry { would.clone() } else { did.clone() }
+}
+
+fn why_not(why: shaula.Refused) -> str { if why.code == "ERR_CONFIG_INVALID" { "invalid managed markers" } else { "write failed" } }
+
+fn setup_niri(config: shaula.Config, c: Choices, path: str, mut reload: Reload) -> bool needs { Host } {
+    if !c.remove {
+        match (try shaula.install_block(path, .PreviewRule, config.niri_rule(), c.dry)) {
+            .Ok(b) => {
+                report(done_word(b.changed, c, "would-install", "installed"), "Niri preview rule", b.path)
+                reload.needed = reload.needed || (b.changed && !c.dry)
+                return true
+            }
+            .Err(why) => { report("failed", "Niri preview rule", why_not(why)); return false }
+        }
+    }
+    for (what, name) in [(shaula.Managed.PreviewRule, "Niri preview rule"), (shaula.Managed.Keybinds, "Niri keybindings")] {
+        match (try shaula.remove_block(path, what, c.dry)) {
+            .Ok(b) => {
+                report(done_word(b.changed, c, "would-remove", "removed"), name, b.path)
+                reload.needed = reload.needed || (b.changed && !c.dry)
+            }
+            .Err(why) => { report("failed", "$name removal", why_not(why)); return false }
+        }
+    }
+    true
+}
+
+fn on_niri(s: shaula.Shortcuts) -> bool { s.holder is .Niri && s.state is .Active }
+
+fn setup_shortcuts(c: Choices, interactive: bool, mut reload: Reload) -> bool needs { Host } {
+    let subject = "capture shortcuts"
+    let how = shaula.Ask { dry: c.dry, remember: !c.remove }
+    let before = shaula.shortcuts()
+    if c.remove {
+        let s = shaula.disable_shortcuts(how)
+        if s.problem is .None && !c.dry && (try shaula.forget_setup()) is .Err(b) { s.problem = .Some(b.why.clone()) }
+        let ok = s.problem is .None
+        report(if ok { "removed" } else { "failed" }, subject, s.problem ?? s.state.token())
+        reload.needed = reload.needed || (ok && !c.dry && on_niri(before))
+        return ok
+    }
+    if before.problem is .Some(why) { report("failed", subject, why); return false }
+
+    let wanted: Option<bool> = match c.shortcuts {
+        .Yes => .Some(true)
+        .No => .Some(false)
+        .Open => {
+            // A past yes that found no way to bind them is tried again.
+            let retry = before.choice is .Enabled && before.holder is .None && before.state is .Unsupported
+            if retry || (!before.setup_completed && c.yes) { .Some(true) }
+            else if !before.setup_completed && interactive { ask("Enable Ctrl+Shift+1–4 capture shortcuts?", true) }
+            else { .None }
+        }
+    }
+    let .Some(enable) = wanted else {
+        report("skipped", subject, if before.setup_completed { before.state.token() } else { "no explicit choice in noninteractive setup" })
+        return true
+    }
+    let s = if enable { shaula.enable_shortcuts(how) } else { shaula.disable_shortcuts(how) }
+    if s.problem is .Some(why) { report("failed", subject, why); return false }
+    if !enable { report(if c.dry { "would-disable" } else { "disabled" }, subject, "choice remembered"); return true }
+    match s.state {
+        .Unsupported => report("skipped", subject, "portal and Niri shortcuts unavailable; Shaula menu remains available")
+        .PermissionDenied => report("skipped", subject, "desktop permission denied")
+        .PermissionPending => report("pending", subject, "waiting for desktop approval")
+        _ => report(if c.dry { "would-enable" } else { "enabled" }, subject, s.holder.token())
+    }
+    reload.needed = reload.needed || (!c.dry && on_niri(s) && !on_niri(before))
+    true
+}
+
+fn setup_noctalia(c: Choices) -> bool needs { Host } {
+    let subject = "Noctalia integration"
+    let got = if c.remove { try shaula.noctalia_remove(c.dry) } else { try shaula.noctalia_install(c.dry) }
+    let w = match got {
+        .Ok(w) => w.clone()
+        .Err(.NotDetected) => { report("skipped", subject, "not detected"); return true }
+        // Noctalia 5 changes go through its IPC, so a stopped shell is a skip.
+        .Err(.NotRunning) => {
+            report("skipped", subject, "Noctalia is not running; start it, then run shaula setup ${if c.remove { "--remove " } else { "" }}--noctalia")
+            return true
+        }
+        .Err(why) => { report("failed", subject, why.token()); return false }
+    }
+    report(if c.remove { done_word(w.changed, c, "would-remove", "removed") } else { done_word(w.changed, c, "would-install", "installed") }, subject, w.plugin_dir)
+    if w.moved is .Some(to) { report(if c.dry { "would-move" } else { "moved" }, "hand-placed Noctalia plugin copy", to) }
+    if w.plugins_json_skipped { report("skipped", "Noctalia plugins.json", "file not present") }
+    if w.settings_json_skipped { report("skipped", "Noctalia settings.json", "file not present") }
+    true
+}
+
+/// Whether to go on with an integration: it is there, and the user wants it.
+/// Removal takes away everything Shaula added, without questions.
+fn wants(c: Choices, there: bool, said: Say, subject: str, question: str, interactive: bool) -> bool needs { Host } {
+    if !there { report("skipped", subject, "not detected"); return false }
+    if c.remove || c.yes || said is .Yes { return true }
+    if interactive && ask(question, false) == .Some(true) { return true }
+    report("skipped", subject, if interactive { "declined" } else { "noninteractive" })
+    false
+}
+
+/// `shaula setup`: writes the configuration, binds the shortcuts and adds the
+/// optional integrations. It prints lines for people and exits with 1 when a
+/// part failed; only wrong usage and an unusable configuration are `ERR_*`.
+fn setup(args: Vec<str>) -> u8 needs { Host } fails { Stop } {
+    if args.contains("--help") { shaula.say(SETUP_HELP); return 0 }
+    let .Some(c) = choices(args) else { fail usage("setup", "unsupported setup flag") }
+
+    let unusable = stop("setup", "ERR_CONFIG_UNREADABLE", "configuration path could not be resolved")
+    let .Some(path) = shaula.config_path() else { fail unusable }
+    let .Ok(loaded) = (try shaula.load_config(.Some(path.clone()))) else { fail unusable }
+    if !loaded.found && !c.dry && (try shaula.save_config(path, loaded.config)) is .Err(_) { fail unusable }
+    shaula.say("Shaula setup\n")
+    report(done_word(!loaded.found, c, "would-install", "installed"), "configuration", path)
+
+    let interactive = match move (try std.sys.Fs.open("/dev/tty", .ReadWrite)) {
+        .Ok(fd) => { std.sys.close_quiet(move fd); true }
+        .Err(_) => false
+    }
+    let reload = Reload {}
+    let ok = setup_shortcuts(c, interactive, mut reload)
+    let kdl = shaula.niri_path("")
+    if !c.integrations {
+        report("skipped", "optional integrations", "disabled")
+        reload.run(kdl)
+        report(if ok { "installed" } else { "failed" }, "setup", if ok { "core configuration ready" } else { "shortcut cleanup incomplete" })
+        return if ok { 0 } else { 1 }
+    }
+    let there = !(c.niri is .No) && shaula.is_file(kdl ?? "/nonexistent")
+    if wants(c, there, c.niri, "Niri integration", "Install Shaula's Niri window rule?", interactive) {
+        ok = setup_niri(loaded.config, c, kdl ?? "", mut reload) && ok
+    }
+    let shell = !(c.noctalia is .No) && shaula.noctalia_version() != 0
+    if wants(c, shell, c.noctalia, "Noctalia integration", "Install the Shaula Noctalia widget?", interactive) { ok = setup_noctalia(c) && ok }
+    reload.run(kdl)
+    report(if ok { "installed" } else { "failed" }, "setup", if ok { "complete" } else { "optional integration incomplete" })
+    if ok { 0 } else { 1 }
+}

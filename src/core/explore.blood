@@ -1,0 +1,148 @@
+namespace shaula
+
+/// The desktop as `shaula explore` describes it, without capturing pixels.
+pub struct Inventory { pub json: str, pub outputs: bool, pub windows: bool }
+
+priv fn niri_answer(what: str) -> Option<std.json.Value> needs { std.sys.Env, std.sys.Process } {
+    let text = output_of(["niri", "msg", "-j", what.clone()]) ?? { return .None }
+    let v = std.json.Value.parse(text) ?? { return .None }
+    .Some(v)
+}
+
+/// A number as JSON, or `null`.
+priv fn whole(v: std.json.Value) -> str {
+    if !v.is_number() { return "null" }
+    match v.as_i64() {
+        .Some(n) => "$n"
+        .None => match v.as_f64() {
+            .Some(f) => "${f.to_i64()}"
+            .None => "null"
+        }
+    }
+}
+
+/// The first of `keys` that holds a flag. Niri says `is_focused`, others `focused`.
+priv fn told(v: std.json.Value, keys: Vec<str>) -> Option<bool> {
+    for k in keys { if child(v, k).as_bool() is .Some(b) { return .Some(b) } }
+    .None
+}
+
+priv fn focused(v: std.json.Value) -> bool { told(v, ["focused", "is_focused"]) ?? false }
+
+priv fn id_of(v: std.json.Value) -> str {
+    let id = whole(child(v, "id"))
+    if id == "null" { whole(child(v, "idx")) } else { id }
+}
+
+priv fn or_zero(n: str) -> str { if n == "null" { "0" } else { n.clone() } }
+
+priv fn output_row(v: std.json.Value, key: str, focus: Option<str>) -> str {
+    let name = child(v, "name").as_str() ?? child(v, "id").as_str() ?? key.clone()
+    let logical = child(v, "logical")
+    let place = if logical.is_object() { logical } else { v.clone() }
+    let w = whole(child(place, "width"))
+    let h = whole(child(place, "height"))
+    let at = if w == "null" || h == "null" { "null" } else {
+        Obj.new().raw("x", or_zero(whole(child(place, "x")))).raw("y", or_zero(whole(child(place, "y")))).raw("width", w).raw("height", h).end()
+    }
+    let scale = if child(v, "scale").is_number() { child(v, "scale") } else { child(logical, "scale") }
+    Obj.new()
+        .text("id", name)
+        .text("name", name)
+        .bool("focused", told(v, ["focused"]) ?? (focus == .Some(name)))
+        .raw("geometry", at)
+        .raw("scale", if scale.is_number() { real(scale.as_f64() ?? 1.0) } else { "null" })
+        .end()
+}
+
+/// Scales always show as reals: `1.0`, not `1`.
+priv fn real(f: f64) -> str {
+    let s = "$f"
+    if s.contains(".") || s.contains("e") { s } else { "$s.0" }
+}
+
+priv fn wayland_row(o: Output, focus: Option<str>) -> str {
+    Obj.new()
+        .text("id", o.name)
+        .text("name", o.name)
+        .bool("focused", focus == .Some(o.name.clone()))
+        .raw("geometry", Obj.new().int("x", o.x.to_i64()).int("y", o.y.to_i64()).int("width", o.width.to_i64()).int("height", o.height.to_i64()).end())
+        .raw("scale", real(o.scale))
+        .end()
+}
+
+priv fn workspace_row(v: std.json.Value) -> str {
+    let here = focused(v)
+    Obj.new()
+        .raw("id", or_zero(id_of(v)))
+        .maybe("name", child(v, "name").as_str())
+        .maybe("output_id", child(v, "output").as_str())
+        .bool("focused", here)
+        .bool("active", told(v, ["active", "is_active"]) ?? here)
+        .end()
+}
+
+priv fn window_row(v: std.json.Value, workspaces: Vec<std.json.Value>) -> str {
+    let on = whole(child(v, "workspace_id"))
+    let output: Option<str> = .None
+    for w in workspaces { if on != "null" && id_of(w) == on { output = child(w, "output").as_str(); break } }
+    Obj.new()
+        .raw("id", or_zero(whole(child(v, "id"))))
+        .maybe("app_id", child(v, "app_id").as_str())
+        .maybe("title", child(v, "title").as_str())
+        .raw("workspace_id", on)
+        .maybe("output_id", output)
+        .bool("focused", focused(v))
+        .end()
+}
+
+priv fn focused_id(all: Vec<std.json.Value>) -> str {
+    for v in all { if focused(v) { return or_zero(id_of(v)) } }
+    "null"
+}
+
+/// Niri knows windows and workspaces; every other compositor only tells its
+/// outputs through standard Wayland. `brief` leaves titles out entirely.
+pub fn explore(c: Compositor, focus: Option<str>, brief: bool) -> Inventory needs { Sys } {
+    let workspaces: Vec<std.json.Value> = []
+    let windows: Vec<std.json.Value> = []
+    let rows: Option<Vec<str>> = .None
+    let complete = false
+    if c.family is .Niri {
+        let outs = niri_answer("outputs")
+        let spaces: Option<std.json.Value> = if brief { .None } else { niri_answer("workspaces") }
+        let wins: Option<std.json.Value> = if brief { .None } else { niri_answer("windows") }
+        if outs is .Some(o) && (brief || (spaces is .Some(_) && wins is .Some(_))) {
+            complete = true
+            rows = .Some(niri_rows(o, focus))
+            if spaces is .Some(s) { workspaces = members(s) }
+            if wins is .Some(w) { windows = members(w) }
+        }
+    }
+    if !complete {
+        if wayland(std.sys.Env.var("WAYLAND_DISPLAY")) is .Some(w) && !w.outputs.is_empty() {
+            rows = .Some([wayland_row(o, focus) for o in w.outputs])
+        }
+    }
+    let o = Obj.new()
+        .raw("compositor", Obj.new().text("kind", c.family.token()).text("label", c.label).end())
+        .raw("focused", Obj.new().maybe("output_id", focus).raw("workspace_id", focused_id(workspaces)).raw("window_id", focused_id(windows)).end())
+    if !brief {
+        o = (move o)
+            .raw("outputs", array(rows.clone() ?? []))
+            .raw("workspaces", array([workspace_row(w) for w in workspaces]))
+            .raw("windows", array([window_row(w, workspaces) for w in windows]))
+    }
+    let known = focus is .Some(_)
+    o = (move o).raw("recommended_capture", Obj.new()
+        .text("mode", if known { "output" } else { "fullscreen" })
+        .maybe("id", focus)
+        .text("reason", if known { "focused_output" } else { "focused_output_unavailable" })
+        .end())
+    Inventory { json: (move o).end(), outputs: rows is .Some(_), windows: complete }
+}
+
+priv fn niri_rows(outs: std.json.Value, focus: Option<str>) -> Vec<str> {
+    if outs.is_array() { return [output_row(v, "", focus) for v in members(outs)] }
+    if outs is .Object { keys, values } { [output_row(values[i], keys[i], focus) for i in 0..keys.len()] } else { [] }
+}

@@ -93,13 +93,12 @@ Selection-box movement applies to Pen, Highlight, Arrow/Line, Text, Measure, Rec
 
 - Direct Crop tool drags apply on mouse release and return to Select.
 - Contextual Crop can use a temporary region.
-- `SHAULA_PREVIEW_COMMAND_CROP_SELECTED` crops to a selected Rectangle annotation.
+- With a Rectangle annotation chosen, Crop cuts to it.
 
 ## Hand/Pan
 
 `shaula-hand-symbolic` is view-only.
 
-- Routed through `SHAULA_PREVIEW_COMMAND_SET_TOOL_HAND`.
 - Left-drag pans while active.
 - Cursor states are `grab` and `grabbing`.
 - It does not edit pixels, annotations, Spotlight regions, modified/save state, or undo history.
@@ -214,14 +213,11 @@ Naming and ownership:
 
 - UI name: `Eraser`
 - icon: `shaula-eraser-symbolic.svg`
-- tool: `SHAULA_TOOL_ERASER`
-- command: `SHAULA_PREVIEW_COMMAND_SET_TOOL_ERASER`
-- operation: `SHAULA_OPERATION_ERASE_ANNOTATIONS`
-- input, tool effects, rendering: `src/preview/preview_canvas.c`,
-  `preview_canvas_tools.c`, `preview_canvas_render.c`
-- pending/commit state: `src/preview/preview_state.c`
-- geometry hit testing: `src/preview/preview_annotations_hit.c`
-- toolbar/shortcut entry points: `preview_toolbar.c`, `preview_commands.c`
+- tool: `Tool.Eraser`
+- input and the marks waiting to go: `src/preview/pointer.blood`
+- hit testing: `src/preview/marks.blood`
+- drawing: `src/preview/canvas.blood`
+- toolbar and shortcut: `src/preview/bar.blood`, `src/preview/commands.blood`
 
 Only primary-button click/drag erases. Right click has no Eraser-specific behavior.
 
@@ -276,7 +272,7 @@ Text invariants:
 - Every drag update derives from gesture-start position and font size, avoiding cumulative Pango rounding drift.
 - Resize preserves content, line breaks, alignment, color, and Normal/Sketch mode; it does not create wrapping or a fixed-width text box.
 - Resizing an existing Text annotation does not change future Text creation defaults. Non-preset sizes leave all numeric HUD preset buttons inactive.
-- Drag release must keep `SHAULA_OPERATION_TEXT` active while drafting.
+- Releasing a drag must not end the text being typed.
 
 Keyboard behavior:
 

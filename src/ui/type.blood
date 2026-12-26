@@ -1,0 +1,50 @@
+namespace ui
+
+/// One line of text at a time, laid out by Pango in a single font.
+@derive(Copy)
+pub struct Type { priv layout: Obj }
+
+/// `family` is Pango's list of names to try; `px` is the font size as drawn.
+pub fn Pen.typeset(p: Pen, family: str, bold: bool, px: f64) -> Type needs { Gtk } {
+    let layout = Gtk.layout(p)
+    let font = Gtk.typeface(z(family))
+    Gtk.typeface_weight(font, if bold { 700 } else { 400 })
+    Gtk.typeface_size(font, px * 1024.0)
+    Gtk.layout_font(layout, font)
+    Gtk.typeface_free(font)
+    Type { layout }
+}
+
+pub fn Type.free(t: Type) needs { Gtk } { Gtk.unref(t.layout) }
+
+/// Puts a line in the layout and measures it: what gets ink, then what the
+/// font reserves.
+pub fn Type.line(t: Type, text: str) -> (Cells, Cells) needs { Gtk } {
+    Gtk.layout_text(t.layout, std.bytes.of_str(text), text.len().to_i32())
+    let ink = Cells { x: 0, y: 0, w: 0, h: 0 }
+    let logical = Cells { x: 0, y: 0, w: 0, h: 0 }
+    Gtk.layout_size(t.layout, mut ink, mut logical)
+    (ink, logical)
+}
+
+/// Where the caret goes before a byte of the line: x, top and height.
+pub fn Type.caret(t: Type, byte: u64) -> (f64, f64, f64) needs { Gtk } {
+    let c = Cells { x: 0, y: 0, w: 0, h: 0 }
+    Gtk.layout_caret(t.layout, byte.to_i32(), mut c, 0)
+    (c.x.to_f64() / 1024.0, c.y.to_f64() / 1024.0, c.h.to_f64() / 1024.0)
+}
+
+pub fn Type.show(t: Type, p: Pen, x: f64, y: f64) needs { Gtk } {
+    Gtk.move_to(p, x, y)
+    Gtk.layout_show(p, t.layout)
+}
+
+/// Runs `f` with a pen that draws nowhere, to measure with.
+@inline pub fn measure<T>(f: Pen -> T) -> T needs { Gtk } {
+    let i = Gtk.image(0, 1, 1)
+    let p = Gtk.pen(i)
+    let got = f(p)
+    Gtk.pen_free(p)
+    Gtk.image_free(i)
+    got
+}

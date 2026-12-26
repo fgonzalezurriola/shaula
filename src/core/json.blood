@@ -1,0 +1,78 @@
+namespace shaula
+
+/// The public CLI contract version, bumped only when a field changes meaning.
+pub const CONTRACT: str = "1.0.0"
+
+/// The release. `meson.build` and `package.blood` state the same one.
+pub const VERSION: str = "0.1.13"
+
+/// `s` as a JSON string, quotes included. Only quotes, backslashes and control
+/// bytes are escaped, so paths stay readable in the output.
+pub fn quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+    out.to_str() ?? "\"\""
+}
+
+/// One JSON object written field by field, in the order of the calls. The
+/// output is a public contract: field order and compact form must not change.
+pub struct Obj { priv out: str }
+
+pub fn Obj.new() -> Obj { Obj { out: "{" } }
+
+priv fn Obj.key(mut o: Obj, k: str) {
+    if o.out.len() > 1 { o.out.push(",") }
+    o.out.push(quote(k))
+    o.out.push(":")
+}
+
+pub fn Obj.text(move o: Obj, k: str, v: str) -> Obj { o.raw(k, quote(v)) }
+pub fn Obj.bool(move o: Obj, k: str, v: bool) -> Obj { o.raw(k, if v { "true" } else { "false" }) }
+pub fn Obj.int(move o: Obj, k: str, v: i64) -> Obj { o.raw(k, "$v") }
+
+/// `null` when there is no text.
+pub fn Obj.maybe(move o: Obj, k: str, v: Option<str>) -> Obj {
+    match v {
+        .Some(s) => o.text(k, s)
+        .None => o.raw(k, "null")
+    }
+}
+
+/// A field whose value is already JSON.
+pub fn Obj.raw(move o: Obj, k: str, json: str) -> Obj {
+    o.key(k)
+    o.out.push(json)
+    o
+}
+
+pub fn Obj.texts(move o: Obj, k: str, items: Vec<str>) -> Obj { o.raw(k, list(items)) }
+
+pub fn Obj.end(move o: Obj) -> str {
+    o.out.push("}")
+    move o.out
+}
+
+/// A JSON array of strings.
+pub fn list(items: Vec<str>) -> str { array([quote(s) for s in items]) }
+
+/// A JSON array of values that are already JSON.
+pub fn array(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+/// The time every envelope carries: UTC, whole seconds.
+pub fn stamp() -> str needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    std.time.format_rfc3339(std.time.Timestamp { ns: ns - ns % 1_000_000_000 })
+}
+
+test "objects keep their field order and escape what JSON needs" {
+    let s = Obj.new().text("a", "x\"y\\\n").bool("b", true).int("c", -3).maybe("d", .None).texts("e", ["p", "q"]).end()
+    assert s == r#"{"a":"x\"y\\\n","b":true,"c":-3,"d":null,"e":["p","q"]}"#
+    assert Obj.new().end() == "{}"
+}
+
+test "stamps are whole UTC seconds" {
+    provide { std.sys.Clock.Live } {
+        let s = stamp()
+        assert s.len() == 20 && s.ends_with("Z")
+    }
+}

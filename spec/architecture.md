@@ -186,11 +186,8 @@ Required fields: `ok`, `contract_version`, `command`, `timestamp`, `error`.
 #### Error Taxonomy
 
 - Canonical machine-readable source is `shaula errors list --json`.
-- `errors/taxonomy.{c,h}` owns the current 28-entry inventory, exact ordering,
-  messages, retryability, classes, recovery actions, exit codes, and retry
-  budgets. `src/commands/errors_command.c` owns command parsing and enumeration
-  of that table; shared contract-version, timestamp, escaping, and basic-error
-  policy is provided by `cli/json.{c,h}` and `commands/support.{c,h}`.
+- `src/core/errors.blood` owns the 33-entry inventory: exact ordering, messages,
+  retryability, classes, recovery actions, exit codes, and retry budgets.
 - Every failure must map deterministically as `error.code -> recovery action -> exit code`.
 - Unknown, malformed, or otherwise unmapped codes resolve to the exact
   `ERR_UNKNOWN_UNMAPPED` record with stable exit code `99` and retry budget `0`.
@@ -250,7 +247,7 @@ Required fields: `ok`, `contract_version`, `command`, `timestamp`, `error`.
 
 ## Process Topology
 
-Shaula v1 uses direct CLI orchestration with bounded helpers and strict hot-path isolation. The clipboard provider is the deliberate exception: it remains alive only while Shaula owns the current Wayland selection.
+Shaula v1 uses direct CLI orchestration with bounded helpers and strict hot-path isolation. `wl-copy` is the deliberate exception: it stays only while Shaula owns the current Wayland selection.
 
 ### Process Boundaries
 
@@ -258,7 +255,7 @@ Shaula v1 uses direct CLI orchestration with bounded helpers and strict hot-path
 - **Overlay helper**: Handles selection UI/input only and exits after producing deterministic selection output.
 - **Capture helper/backend process**: Performs compositor or portal capture work and returns normalized capture metadata.
 - **Preview/settings helpers**: Native GTK processes launched only when requested; they own their UI lifecycle and exit independently.
-- **Clipboard provider**: Bundled GTK helper that loads one framed PNG or UTF-8 payload, claims the Wayland selection, survives caller exit, and terminates on replacement or session teardown.
+- **Clipboard**: `wl-copy` takes one PNG or text, claims the Wayland selection, outlives the caller, and ends when something else is copied.
 - **Runtime selection state**: Stores the last confirmed native area geometry independently from history so `previous-area` stays on the short capture path.
 
 ### Hot-Path Isolation Rule
@@ -335,529 +332,102 @@ needed for that command.
 
 ## Implementation Ownership Map
 
-The public contracts above are implemented through these ownership seams. Keep
-new work inside the existing owner instead of duplicating runtime decisions or
-string contracts across modules.
+Everything is written in Blood. The public contracts above are implemented by
+these modules; keep new work inside the existing owner instead of deciding the
+same thing twice. [Blood Implementation Contract](blood-implementation.md) has
+the rules for writing them.
 
-### Capture command and lifecycle
+### Packages
 
-- `core/capture_mode.{c,h}` owns exact public and region tokens, fixed-width ABI
-  values, runtime/backend lane mapping, and interactive-selection policy.
-  Maintained C callers include the header directly and keep only immediate
-  caller-local span/status adaptation.
-- `src/capture/command.c` owns capture flag membership and deterministic
-  command-specific `ERR_CLI_USAGE` messages.
-- `src/capture/command.c` declares per-mode flag structs and delegates
-  parsing to the grammar.
-- `src/capture/command.c` converts parsed flags and resolved geometry into the
-  lifecycle invocation contract: public token, backend operation, output/window
-  fields, post-capture flags, previous-area persistence, and live-overlay settle
-  behavior.
-- `src/capture/command.c` is a strict dispatcher into `src/capture/command.c`.
-- `src/capture/command.c` owns capability enforcement, pre-capture guards,
-  optional live-overlay settling, backend execution, previous-area persistence,
-  and final success/error emission.
-- `src/capture/command.c` owns typed backend operations:
-  `area`, `current_output`, `all_outputs`, and `window`.
-- `src/capture/command.c` centralizes backend
-  `CaptureOutcome` failures while preserving deterministic `ERR_*` attributes.
-- `capabilities/runtime.{c,h}` owns canonical public backend labels.
-  `src/capture/command.c` retains degraded warning tokens
-  and helper exit-code mapping.
-- `src/capture/command.c` owns capture-specific warning tokens.
+| Package | Folder | Builds | May depend on |
+| --- | --- | --- | --- |
+| `shaula` | `src/core` | the shared library of everything without a window | the Blood standard library only |
+| `cli` | `src/cli` | `shaula` | `shaula` |
+| `tools` | `src/tools` | `shaula-portal-screenshot`, `shaula-shortcut-provider`, and `shaula-fake-capture` for QA | `shaula` |
+| `ui` | `src/ui` | the only bindings to GTK, Pango, Cairo, and GDK Pixbuf | nothing |
+| `overlay` | `src/overlay` | `shaula-overlay` | `shaula`, `ui`, gtk4-layer-shell |
+| `windows` | `src/windows` | `shaula-launcher`, `shaula-settings` | `shaula`, `ui` |
+| `preview` | `src/preview` | `shaula-preview` | `shaula`, `ui` |
 
-### Runtime and compositor decisions
+`shaula`, `shaula-portal-screenshot`, and `shaula-shortcut-provider` link only
+libc: they speak Wayland, D-Bus, PNG, and JSON themselves.
 
-- `capabilities/runtime.{c,h}` owns fixed-width backend/runtime selection,
-  portal capability probing, mode support, fallback ordering, canonical backend
-  labels, and decision-policy helpers. Maintained callers include the C header
-  directly.
-- `compositor/runtime.{c,h}` owns pure compositor environment detection,
-  classification, stable kind tokens, and support/overlay policy. Maintained
-  callers include the C header directly.
-- `compositor/focused_output.{c,h}` owns focused-output overrides, exact
-  Niri/Sway process probes, typed result parsing, and advisory fallback.
-- `preflight/probe.{c,h}` owns aggregate preflight resolution, readiness guard
-  precedence, exact public success/error JSON, warnings, and exit-code mapping.
-  The top-level C dispatcher includes the header directly.
-- `runtime/env.{c,h}` owns borrowed environment parsing; maintained callers use
-  its C interface directly.
-- `runtime/paths.{c,h}` owns generic runtime-path resolution, temporary capture
-  classification, and parent creation. Capture-specific names are not exposed
-  through this interface.
-- `runtime/helper_resolution.{c,h}` is the executable-discovery interface. It
-  owns current-binary discovery, helper override/sibling/bare-name precedence,
-  fixed absolute candidates, and parent-`PATH` lookup. `tool_lookup.{c,h}` is
-  its low-level existence and path-splitting implementation.
-- `runtime/capture_state.{c,h}` is the capture runtime-state interface. It owns
-  the exclusive capture session, capture and overlay runtime locations, and
-  previous-area load/store. `capture_session_lock`, `previous_area_store`, and
-  their exact filenames are implementation details. Capture lifecycle still
-  owns releasing the session before post-capture Preview work.
-- `runtime/process_exec.{c,h}` is the sole synchronous direct-argv process
-  interface. It owns parent-`PATH` lookup, replacement environments, concurrent
-  bounded stdout/stderr capture, text adaptation, binary stdin, termination
-  mapping, and child cleanup. Callers own only command-specific output limits
-  and deterministic `ERR_*` or exit-code mapping.
-- `src/runtime/meson.build` exposes one runtime dependency rather than one
-  static library per primitive.
+### Runtime decisions (`src/core`)
 
-Backend execution receives an already resolved runtime decision and optional
-focused output. It must not probe compositor/backend state again.
+- `capabilities.blood` is the only place that picks the capture route, the
+  supported modes, the fallbacks, and the focused output. Capture, preflight,
+  capabilities, doctor, and explore read its answer and never probe again.
+- The desktop's name comes from the first of `SHAULA_COMPOSITOR`, a present
+  `NIRI_SOCKET`, the first entry of `XDG_CURRENT_DESKTOP`,
+  `XDG_SESSION_DESKTOP`, and a present `WAYLAND_DISPLAY`. Protocols the
+  compositor offers win over its name; the name decides only when no compositor
+  answers or `SHAULA_COMPOSITOR` forces one.
+- The focused output comes from `SHAULA_OVERLAY_OUTPUT_NAME`, then the only
+  output, then the IPC tool of Niri, Sway, or Hyprland, then where the
+  compositor places an invisible layer surface. An unexpected answer is no
+  answer: not knowing it is never a public error.
+- `session.blood` finds the Wayland session when the environment lacks it, and
+  never guesses between two live compositors.
+- `wayland.blood`, `bus.blood`, and `portal.blood` are the Wayland, D-Bus, and
+  desktop-portal clients. `wire.blood` gives each exchange one deadline, so a
+  silent peer cannot block a capture.
+- `process.blood` is the only way to start a program. It takes an argument list,
+  never a shell line, and a program ended by a signal reports 128 plus the
+  signal.
+- `paths.blood` owns the XDG and runtime locations and finds helpers: the
+  environment override, the file next to the running program, then `PATH`.
+- `env.blood` parses variables. A misspelled value counts as absent.
 
-### Compositor runtime boundary
+### Capture (`src/cli/capture.blood`)
 
-- Compositor kinds cross the C ABI as fixed 32-bit values: Niri `0`, Wayland
-  `1`, and unsupported `2`. Stable kind-token spans borrow immutable
-  process-lifetime literals.
-- Detection precedence is exact: nonempty ASCII-trimmed `SHAULA_COMPOSITOR`,
-  presence of `NIRI_SOCKET`, the first nonempty `XDG_CURRENT_DESKTOP` token
-  split on `:` or `;`, nonempty ASCII-trimmed `XDG_SESSION_DESKTOP`, presence
-  of `WAYLAND_DISPLAY`, then the canonical `unsupported` fallback.
-- Empty `NIRI_SOCKET` and `WAYLAND_DISPLAY` values remain present. Empty or
-  ASCII-whitespace-only explicit/session values fall through. The first desktop
-  token is decisive even when unsupported; later tokens and fallbacks are not
-  consulted.
-- Niri comparison is ASCII case-insensitive and canonicalizes the label to
-  `niri`. Exact known Wayland and wlroots tokens are ASCII case-insensitive, but
-  non-Niri labels preserve their original bytes and case. The historical
-  generic substring rule recognizes only a literal lowercase `wayland`
-  substring.
-- Explicit classification consumes borrowed `data + length` spans. NULL plus
-  zero length is an empty label; NULL plus nonzero length is invalid. Embedded
-  NUL, invalid UTF-8, non-ASCII bytes, prefixes, and suffixes are observed
-  byte-for-byte without normalization or locale-sensitive parsing.
-- Current-scope support remains Niri or wlroots, plus generic Wayland only when
-  the portal is available. Overlay support remains Niri or wlroots. Backend
-  selection remains typed and separate in `capabilities/runtime.{c,h}`.
-- The C module allocates nothing, performs no filesystem/process/shell work, and
-  has no mutable global state. Returned noncanonical labels borrow the caller's
-  environment or classification input; callers must not retain them after that
-  storage changes.
-- Capabilities, preflight, and explore perform caller-local environment lookup
-  and immediate span/enum conversion. The focused-output C boundary receives the
-  same borrowed environment values and reuses the detector synchronously. No
-  C compositor-policy boundary remains.
+- Reads the flags, refuses wrong ones before the desktop or a lock is touched,
+  and reports every failure with its `ERR_*` code.
+- Holds the capture lock (`store.blood`, `flock()` on `capture.lock`) until just
+  before Preview. The kernel frees it when the process dies.
+- Runs `grim`, `shaula-portal-screenshot`, or the overlay; crops a frozen frame
+  in the same process with `picture.blood`; and checks that a whole PNG came out.
+- `store.blood` also owns the previous area, the history, the recent-captures
+  cache, and the names of saved files.
+- `overlay.blood` is both ends of the line `shaula-overlay` prints and of the
+  JSON `shaula-preview` prints. Unknown Preview fields are ignored; a malformed
+  overlay line is `ERR_OVERLAY_PROTOCOL_INVALID`.
 
-### Capability-runtime boundary
+### Other commands (`src/cli`)
 
-- Backend kinds cross the C ABI as fixed 32-bit values: Niri direct `0`,
-  grim/wlroots `1`, portal `2`, and stub `3`. Canonical backend labels borrow
-  immutable process-lifetime storage.
-- `ShaulaCapabilitiesEnvironment` borrows the five compositor environment values
-  plus backend, force-portal, portal-available, and portal-window overrides for
-  one synchronous call. The C module does not read those variables from
-  process-global state.
-- Selection precedence is exact: recognized ASCII-trimmed backend override,
-  enabled force-portal flag, Niri direct, wlroots grim/portal policy, generic
-  Wayland with portal, then the historical portal default. Unknown backend
-  override values fall through.
-- Wlroots checks the fixed grim candidates. When grim is absent it selects portal
-  if available and otherwise retains grim so backend execution produces the
-  established unavailable-backend outcome rather than changing policy.
-- Valid portal availability overrides are authoritative. Otherwise the module
-  runs the exact `gdbus` Properties.Get calls for `version` and
-  `AvailableTargets`, with 2048-byte stdout and stderr limits. Spawn, lookup,
-  stream-limit, exit, signal, and parse failures are advisory portal absence and
-  never become public `ERR_*` failures.
-- The last unsigned decimal value from `AvailableTargets` enables window
-  capability for window bit `2` or active-window bit `8`. Portal availability
-  and window capability remain separate result fields.
-- Supported non-stub decisions expose area, fullscreen, and all-screens; window
-  remains false. Unsupported compositors and stub decisions expose no modes.
-  Mode parsing is exact and case-sensitive and shares the C capture-mode table.
-- Niri direct, grim, and stub expose portal as their only ordered fallback;
-  portal exposes none. Helper functions own degraded-backend, overlay-bypass,
-  portal-selection, previous-area, and portal-fallback policy.
-- `ShaulaRuntimeDecision` owns no allocations. Its compositor label borrows the
-  caller environment; backend labels are immutable. Independent C callers
-  namespaces exchange the fixed-layout decision only through caller-local
-  field-by-field ABI conversion, never through a C policy boundary.
+- `main.blood` dispatches, prints the error envelope, and maps codes to exit
+  statuses. `commands.blood` has config, history, clipboard, preview, notify,
+  explore, and errors; `session.blood` has preflight, capabilities, and doctor;
+  `setup.blood` has setup; `texts.blood` has the help and the agent skill.
+- `errors.blood` is the only copy of the error inventory: order, message,
+  retryability, class, recovery, exit status, and retry budget.
+- `json.blood` writes public JSON field by field in the documented order and
+  states the contract version and the release version.
+- `config.blood` keeps one table with every key, its flag, and its position in
+  the file. Saving patches the user's file, so comments and order survive;
+  `files.blood` replaces files in one step and keeps the last five versions.
+- `niri.blood` edits only the text between Shaula's markers. `noctalia.blood`
+  integrates with Noctalia 4 and 5. `shortcuts.blood` owns the triggers, the
+  portal provider, and the Niri fallback for Settings, setup, and
+  `shaula shortcuts`.
+- `clipboard.blood` and `notify.blood` drive `wl-copy`, `wl-paste`, and
+  `notify-send`.
 
-### Preflight boundary
+### Windows (`src/ui`, `src/overlay`, `src/windows`, `src/preview`)
 
-- Preflight status values cross the C ABI as fixed 32-bit integers: success `0`,
-  invalid argument `1`, size overflow `2`, out of memory `3`, timestamp out of
-  range `4`, and internal dependency failure `5`.
-- `shaula_preflight_build()` borrows one `ShaulaCapabilitiesEnvironment`, one
-  caller-provided Unix timestamp, and one explicit-length portal-fallback warning
-  span for a synchronous call. It does not read process-global environment state
-  or acquire the clock itself.
-- Guard precedence is exact: an unsupported runtime decision emits
-  `ERR_UNSUPPORTED_COMPOSITOR` before Wayland readiness is considered. Supported
-  decisions then require presence of `WAYLAND_DISPLAY`; a present empty value is
-  ready, while absence emits `ERR_PREFLIGHT_ENV_NOT_READY`.
-- Unsupported and environment-not-ready results preserve their exact messages,
-  retryability, escaped `detected_compositor` details, empty warning array, and
-  taxonomy exit codes 10 and 11 respectively.
-- Success preserves canonical public field order and the historical duplicated
-  compositor value: `ok`, `contract_version`, `command`, `timestamp`,
-  `compositor`, `ready`, `result`, and `warnings`. The result includes
-  compositor, `wayland=true`, canonical backend label, and portal availability.
-- The borrowed portal-fallback warning is serialized only when the resolved
-  backend is portal. Preflight does not duplicate backend-selection or warning-
-  escaping policy.
-- The boundary reuses `cli/json.{c,h}` for contract version, timestamps,
-  byte-string escaping, warning arrays, and basic errors, and
-  `errors/taxonomy.{c,h}` for exit-code mapping.
-- A successful `ShaulaPreflightOutput` owns GLib-allocated, length-bearing JSON
-  with trailing-NUL storage plus the command exit code. It must be released with
-  `shaula_preflight_output_clear()`; replacement, partial failure, and repeated
-  cleanup leave the structure valid and empty.
-- `src/commands/preflight_command.c` includes `preflight/probe.h` directly and
-  retains only flag parsing, environment adaptation, testable clock acquisition,
-  stdout writing, and returning the C-provided exit code.
-
-### Focused-output boundary
-
-- Focused-output status values cross the ABI as fixed 32-bit integers: success
-  `0`, invalid argument `1`, and final-result out of memory `2`.
-- `ShaulaFocusedOutputEnvironment` borrows the caller-supplied
-  `SHAULA_OVERLAY_OUTPUT_NAME` value and the five compositor environment values
-  for one synchronous call. The module does not read or mutate process-global
-  environment state itself.
-- A nonempty ASCII-trimmed output override wins without compositor detection or
-  child-process execution. Missing, empty, and whitespace-only overrides fall
-  through to compositor-specific probing.
-- Niri executes exactly `niri msg -j focused-output`, with stdout limited to
-  8192 bytes and stderr to 1024 bytes. Sway executes exactly
-  `swaymsg -t get_outputs -r`, with stdout limited to 65536 bytes and stderr to
-  1024 bytes. Hyprland executes exactly `hyprctl monitors -j` with the Sway
-  limits. Other compositors return no output without spawning a process.
-- Spawn and lookup errors, stream-limit failures, nonzero or signaled exits,
-  empty output, malformed JSON, and incomplete typed results are advisory
-  absence. Focused-output probing never creates a public `ERR_*` error and does
-  not own backend selection or command-level fallback decisions.
-- The Niri result is one object with required nonempty string `name`. The Sway
-  and Hyprland result is one array of objects with required string `name` and optional boolean
-  `focused`, defaulting false; the first focused nonempty name wins, but every
-  later item is still validated. Unknown fields are ignored.
-- JSON-GLib parses the payload. Syntax errors it reports, invalid UTF-8, wrong
-  known types, missing required fields, and wrong root types invalidate the
-  probe. Duplicate keys resolve to the last value, and an escaped NUL ends the
-  decoded name.
-- Probe-process failures remain advisory absence.
-  Allocation of the final selected name is the only out-of-memory status
-  propagated to a caller.
-- A present result is an independent GLib-owned byte buffer with authoritative
-  length and trailing-NUL storage. It must be
-  released through `shaula_focused_output_result_clear()`. Replacement and
-  repeated cleanup are safe.
-- Explore, capture lifecycle, and overlay selection include the C header
-  directly, pass their own environment maps, copy only a present result into
-  their established caller allocation, and retain their existing advisory or
-  backend-level fallback behavior. No maintained Zig focused-output boundary
-  remains.
-
-### Explore inventory boundary
-
-- `explore/inventory.{c,h}` owns Niri inventory process calls and normalized
-  output/workspace/window JSON. It executes exact `niri msg -j outputs`,
-  `workspaces`, and `windows` argv through the bounded C process executor and
-  parses responses with JSON-GLib.
-- Full mode returns normalized outputs, workspaces, windows, focused IDs, and a
-  recommended capture target. Brief mode queries only outputs and omits the
-  three inventory arrays while retaining focused-output capture advice.
-- Process, exit, size-limit, and JSON failures remain advisory absence. The
-  command still succeeds with `explore_inventory_unavailable`; it does not
-  invent partial inventory or turn desktop discovery into a public error.
-- `src/commands/explore_command.c` resolves compositor and focused output,
-  passes borrowed values to the inventory module, owns the public envelope, and
-  releases the GLib-owned result string. JSON-GLib is therefore a maintained
-  runtime and build dependency.
-
-### Overlay
-
-- `src/capture/command.c` owns overlay orchestration; `src/overlay/` owns the
-  native helper.
-- `overlay/overlay_selection_session.{c,h}` owns selection event ordering,
-  create/move/resize intent, handle and hover resolution, aspect application,
-  keyboard nudging, semantic cursor state, and release confirmation.
-- `overlay/overlay_selection.c` is the session's bounded geometry
-  implementation. GTK callbacks adapt pointer/keyboard events and render the
-  immutable session view; they do not own a second interaction state machine.
-- Capture and Overlay jointly preserve helper environment preparation, optional
-  frozen backgrounds, dry-run/test payloads, helper protocol mapping,
-  accepted-selection persistence, and the helper stdio contract.
-
-### Post-capture and JSON
-
-- `src/capture/command.c` owns post-capture side effects and typed outcomes
-  for history, clipboard, preview, and notifications.
-- `src/capture/command.c` owns post-capture state types.
-- `src/capture/command.c` owns the stable capture result envelope,
-  duplicated top-level/result fields, and partial/degraded rules.
-- `cli/json.{c,h}` owns the shared contract-version literal, byte-string
-  escaping, warning-array serialization, UTC timestamp formatting, and complete
-  basic-error envelope. Maintained C commands include the header directly
-  and keep only caller-local ABI/allocator/writer adaptation.
-- `notify/request.{c,h}` owns notification request defaults, urgency tokens,
-  exact `notify-send` argv construction, action spelling, and file-URI escaping.
-  `src/commands/notify_command.c` owns execution, fallback, action listening,
-  reveal behavior, and caller-local C span/status/argv adaptation.
-
-### Public JSON boundary
-
-- `shaula_json_contract_version` returns borrowed immutable process-lifetime
-  bytes for public contract version `1.0.0`. `src/cli/json.c` owns only the
-  independent IPC version.
-- Every C JSON input is an explicit `data + length` span. NULL with zero length
-  means an empty byte string; NULL with nonzero length is invalid. Arbitrary
-  bytes are never silently interpreted as NUL-terminated text.
-- JSON escaping is byte-oriented. Quote and backslash are escaped; slash is unchanged;
-  backspace, form feed, tab, carriage return, and newline use short escapes;
-  every other byte `0x00..0x1f` uses lowercase `\\u00xx`; and every other byte
-  is copied unchanged. Valid UTF-8, invalid UTF-8, and non-ASCII bytes therefore
-  pass through unchanged, while embedded NUL becomes `\\u0000`.
-- Nullable strings preserve absence as JSON `null` and a present zero-length
-  span as JSON `""`; callers must not collapse those states.
-- Timestamp formatting consumes caller-supplied Unix seconds and emits exactly
-  `YYYY-MM-DDTHH:MM:SSZ`, preserving deterministic test-clock behavior.
-- Successful C builders return GLib-owned length-bearing bytes with a trailing
-  NUL for convenience. The authoritative length may include escaped source NULs;
-  callers clear outputs with `shaula_json_owned_bytes_clear`. Repeated clear and
-  replacement are safe. Callers that retain bytes copy them into their
-  existing allocator before C cleanup.
-- The shared basic error preserves canonical order
-  `ok, contract_version, command, timestamp, error, warnings`, writes one complete
-  object with exactly one final newline, and never writes stderr. Its borrowed
-  `details_json` fragment is inserted verbatim and is intentionally not parsed or
-  validated, preserving the previous compatibility boundary.
-- Command-specific serializers remain responsible for typed result and detail
-  fields: capture and post-capture state, config details, history records,
-  capabilities, doctor/explore inventory, errors-list records, Preview results,
-  directory/clipboard results, settings discovery, and notification results.
-  They must call the C policy for strings, warnings, timestamps, versions, and
-  basic errors rather than retaining duplicate escaping rules. Clipboard success
-  paths are the explicit compatibility exception: their legacy serializer inserts
-  path bytes raw, and changing pathological quote/control-byte behavior requires
-  a separate public-contract decision.
-- `preview/preview_result.{c,h}` owns the typed final-result parser at the Preview
-  helper stdout boundary. `src/commands/preview_command.c` and the capture
-  command own helper execution, stable error mapping, and caller-local transfer
-  into the Preview/post-capture model.
-
-### Notification request boundary
-
-- Notification urgency values cross the ABI as fixed 32-bit integers: low `0`,
-  normal `1`, and critical `2`. Image construction modes are hint `0` and icon
-  `1`. Successful urgency-token spans borrow immutable process-lifetime literals.
-- `shaula_notify_request_init` preserves the historical defaults: normal
-  urgency, 2500 milliseconds, transient delivery, and absent image/action
-  optionals. Summary and body begin as valid empty borrowed spans.
-- `shaula_notify_send_args_build` preserves exact argument order:
-  `notify-send`, `--app-name=Shaula`, `--urgency`, urgency,
-  `--expire-time`, decimal timeout, optional `--transient`, optional image
-  arguments, optional `--action=id=label`, summary, and body.
-- Hint mode emits `--hint` and
-  `string:image-path:file://...`; icon mode emits `-i` and the original borrowed
-  image path. Present empty image and action values remain present rather than
-  collapsing to absence.
-- File-URI escaping is bytewise. `/`, ASCII alphanumerics, `-`, `_`, `.`, and
-  `~` remain literal; every other byte becomes uppercase `%XX`. Embedded NUL,
-  invalid UTF-8, and arbitrary non-ASCII bytes are observed through explicit
-  lengths and are never silently truncated.
-- Input spans are borrowed for the synchronous build and argv execution window.
-  NULL plus zero length is empty; NULL plus nonzero length is invalid. The C
-  module performs no UTF-8 validation, path normalization, filesystem access,
-  shell execution, locale classification, or mutable-global-state access.
-- Successful send-argument output owns only the decimal timeout, optional image
-  hint, and optional action argument as GLib-owned, length-bearing buffers with
-  trailing-NUL storage. Literals and request fields remain borrowed. Callers
-  clear output through `shaula_notify_send_args_clear`; replacement and repeated
-  cleanup are safe.
-- `src/commands/notify_command.c` includes `notify/request.h` directly, retains
-  the request bytes through execution, and copies a standalone file URI only
-  where its command interface requires owned bytes.
-- The command and Preview notification owners retain hint-to-icon fallback,
-  action-output handling, file-manager reveal, logging, and public command JSON;
-  synchronous child execution is delegated to `runtime/process_exec`.
-
-### Public error-taxonomy boundary
-
-- `errors/taxonomy.{c,h}` is the sole owner of public error records, canonical
-  ordering, class/action tokens, exit-code mapping, and retry budgets. Callers
-  must not duplicate those tables or mappings.
-- The maintained callers are the top-level dispatcher, capabilities and
-  preflight probes, capture command/guards/lifecycle, clipboard, config,
-  directory, doctor, errors, explore, history, notify, preview, settings, and
-  setup commands. Each includes the C header directly and performs only
-  immediate caller-local slice/span or record conversion.
-- `src/commands/errors_command.c` owns argument validation and the typed compact
-  `errors list` result object. It enumerates the C table, obtains shared JSON
-  policy through `cli/json.h`, and must not retain a second taxonomy.
-- Inputs are borrowed `data + length` spans. A NULL pointer with nonzero length
-  is invalid; empty, malformed, unknown, case-changed, whitespace-padded,
-  prefixed, suffixed, non-ASCII-substituted, and embedded-NUL values do not match.
-- Successful records and text tokens are borrowed immutable process-lifetime
-  storage. No caller frees them, and the C module performs no allocation or
-  mutable-global-state access.
-- Invalid class/action values return an invalid empty span. Full-spec, exit-code,
-  and retry-budget lookups use `ERR_UNKNOWN_UNMAPPED` for every nonmatch.
-
-### Runtime environment boundary
-
-- `runtime/env.{c,h}` owns allocation-free environment value parsing: borrowed
-  spans, ASCII whitespace trimming, tri-state booleans, exact bounded unsigned
-  integers, and first desktop-token extraction.
-- Environment value pointers may be `NULL` to represent a missing variable.
-  Returned spans are borrowed from caller-supplied storage, require no free
-  function, remain valid across another parser call, and are invalidated only
-  when the backing environment is mutated or released.
-- The C functions have no mutable global state and are thread-safe while callers
-  keep each input buffer stable. Malformed booleans return `INVALID`; malformed
-  or overflowing unsigned values return the caller-provided default.
-- Maintained callers pass process-environment values directly and retain no
-  second parsing policy.
-
-### Runtime path boundary
-
-- `runtime/paths.{c,h}` owns ASCII-trimmed override selection, the
-  `XDG_RUNTIME_DIR` then `/tmp` fallback order, byte-exact joining, temporary
-  capture-path classification, checked allocation sizes, and POSIX parent
-  creation.
-- Resolution does not validate absolute paths, normalize separators,
-  canonicalize `.` or `..`, inspect the filesystem, or interpret bytes through
-  the locale. Repeated and trailing separators, relative or root-looking input,
-  and non-ASCII bytes are preserved. Relative input spans may contain embedded
-  NUL for resolution and classification; filesystem creation rejects embedded
-  NUL because POSIX paths cannot represent it.
-- Successful resolution returns a GLib-owned length-bearing buffer with a
-  trailing NUL. Callers release it through
-  `shaula_runtime_owned_path_clear()`. Inputs are borrowed for the synchronous
-  call, outputs are independent, and the C implementation has no mutable global
-  state.
-- Maintained callers use this interface for generic runtime paths. The capture
-  lifecycle receives semantic capture locations from `runtime/capture_state`
-  instead of naming state files itself.
-- This boundary owns runtime state and temporary capture artifacts only.
-  Configuration, cache, data, history, durable screenshot placement, tool and
-  helper lookup, and process execution remain separate responsibilities.
-
-### Runtime executable-discovery boundary
-
-- `runtime/helper_resolution.{c,h}` is the only maintained executable-discovery
-  interface. It exposes current-binary discovery, helper discovery, generic tool
-  discovery, and the canonical `grim` discovery policy.
-- Helper precedence is exact: a nonempty ASCII-trimmed environment override, an
-  existing sibling of `/proc/self/exe`, then an owned bare binary name. The bare
-  name intentionally defers `PATH` lookup and spawn failure mapping to process
-  execution.
-- Tool precedence is exact: the first existing absolute candidate, then the
-  parent process `PATH`. `grim` uses `/usr/bin/grim`, `/bin/grim`, and
-  `/usr/local/bin/grim` before `PATH`; capture, capabilities, and diagnostics all
-  call the same interface.
-- Discovery preserves existence-only behavior and does not require executable
-  permission. It performs no shell interpretation, normalization,
-  canonicalization, or locale-sensitive classification.
-- Every successful public result is an independent GLib-owned NUL-terminated
-  string released with `g_free()`. `runtime/tool_lookup.{c,h}` remains a private
-  implementation seam for existence checks and colon-delimited `PATH` walking.
-
-### Runtime capture-state boundary
-
-- `runtime/capture_state.{c,h}` is the only capture-state interface used by the
-  lifecycle. It owns the semantic capture directory, overlay-background path,
-  exclusive capture session, and previous-area load/store operations.
-- The filenames `capture.lock` and `previous-area.v1`, and the `captures` and
-  `overlay` directory names, are private to the runtime module. Capture
-  orchestration does not construct or retain them.
-- Session acquisition creates the runtime parent and takes a non-blocking
-  exclusive `flock()` on `capture.lock`, returning a typed busy outcome while
-  another process holds it. Release closes the descriptor without unlinking the
-  file and remains explicit before Preview on the successful capture path. The
-  kernel releases the lock when its owner dies.
-- Previous-area reads fail closed: missing, unreadable, empty, malformed, or
-  overflowing state returns success with no geometry. The private store retains
-  the deterministic `x|y|width|height\n` format and nonzero-dimension validation.
-- Capture and overlay directories preserve their existing `0755` and `0700`
-  creation modes subject to umask.
-
-### Runtime process-execution boundary
-
-- `runtime/process_exec.{c,h}` is the only maintained synchronous child-process
-  interface. Public argv values are NULL-terminated C arrays and are executed
-  directly without a shell.
-- Bare executable names resolve against the parent process `PATH`, including
-  when the child receives a replacement environment. The runtime concurrently
-  drains bounded stdout and stderr, supports binary stdin, and always reaps a
-  child after post-fork failure.
-- `shaula_process_run()` returns binary output and termination details;
-  `shaula_process_run_sync()` provides the shared text adapter; and
-  `shaula_process_run_with_input()` owns binary stdin publication.
-- Command modules retain command-specific mappings. For example, Settings
-  intentionally collapses every nonzero child termination to exit code `1`,
-  while Preview and capture retain their established helper-specific handling.
-- Preview notification, Settings, capture, capabilities, compositor probes,
-  Explore, and top-level command execution all use this interface. Direct
-  production `g_spawn_sync()` adapters are forbidden.
-
-### Command families, diagnostics, and configuration
-
-- `src/main.c` is a fixed dispatch table. `src/commands/` owns every non-capture
-  command family and shared command JSON/error adaptation; each family exposes
-  one `*_command_run` interface.
-- `src/commands/doctor_command.c` owns installed/runtime discovery.
-- `src/config/config.c` owns the persisted configuration model and
-  `settings/settings_config.{c,h}` owns the `shaula config save` setting-flag
-  grammar applied to the config draft.
-- Existing valid files are patched by known section/key so comments, section
-  order, inline comments, whitespace, and unrelated custom values survive an
-  unrelated Settings save. Missing known fields/sections are appended;
-  intentionally cleared nullable floating coordinates are removed.
-- New files use canonical serialization. Changed existing files receive a
-  unique timestamped backup before atomic temporary-file replacement. The newest
-  5 regular backup files are kept; pruning failures do not fail the save.
-- `src/commands/config_command.c` owns command-level config orchestration and
-  JSON envelopes; `config_command_support.c` owns Niri rendering shared with
-  Setup.
-- Dedicated command modules own public history list/show, clipboard
-  state-backed copy/import, notification test/action-listener, and file-reveal
-  contracts. These paths use direct argv/process interfaces and do not invoke a
-  shell for user-controlled values.
-- `settings/settings_config.{c,h}` is the Settings configuration protocol. It
-  derives UI defaults from `ShaulaConfig` and owns config-show extraction,
-  public config JSON, save-flag mapping, preset mapping, and exact save argv.
-  `settings/settings_process.{c,h}` owns only the Settings-specific execution
-  and exit-code mapping over `runtime/process_exec`.
-
-### Preview boundaries
-
-- `preview/preview_paths.{c,h}` owns the helper-side temporary capture-path
-  contract and must stay aligned with `runtime/paths.{c,h}` while the Preview
-  helper remains a separate C boundary.
-- `preview/preview_geometry.{c,h}` owns Preview geometry and color conversion.
-- `preview/preview_image_io.{c,h}` and `preview/preview_clipboard.{c,h}` own
-  Preview image and clipboard runtime calls. The clipboard implementation
-  replaces shell-mediated text publication with exact argv/stdin and suppresses
-  child stdout so nested `--json` output cannot escape the helper boundary.
-- `preview/preview_notify.{c,h}` owns best-effort Preview notification argv,
-  image-hint fallback, timeout normalization, and silent failure behavior.
-- `preview/preview_result.{c,h}` owns exact Preview action values/tokens and the
-  complete final helper JSON parser. The parser receives a borrowed byte span
-  with an explicit length and trims only outer ASCII space, tab, carriage return,
-  and newline. It requires a JSON object root and rejects syntax errors reported
-  by JSON-GLib, non-object roots, invalid UTF-8, and raw embedded NUL. Known
-  fields remain optional; missing or wrong-typed fields use defaults, duplicate
-  keys resolve to the last value, unknown fields are ignored, and unknown action strings map to `unknown` for forward compatibility.
-  Escaped `saved_path` strings are decoded and end at an escaped NUL. A nonempty result is GLib-owned, length-bearing, trailing-NUL storage that
-  is released through `shaula_preview_result_clear()`; inputs and action-token
-  spans are borrowed. Outputs remain
-  initialized and clearable on every outcome. The Preview command and capture
-  command copy the optional path into caller-owned storage before C cleanup and
-  preserve helper exit handling, `ERR_PREVIEW_RESULT_INVALID`, notifications,
-  Preview CLI JSON, and post-capture result semantics.
-- `preview/preview_edit_session.{c,h}` owns annotation queries, edit
-  begin/finish policy, selection clearing, undo/redo snapshots, gesture history,
-  and operation cancellation. GTK modules submit edit intents and render state;
-  annotation variant rules remain in the `preview_annotations*.c` modules.
-- `preview/preview_tool_defaults.{c,h}` owns per-tool last-used HUD defaults,
-  tolerant INI loading, debounced dirty-key persistence, and cross-preview file
-  locking. Inspector/widget state remains in `preview_properties_hud.*`.
-- Preview and Settings use their maintained C owners directly; no compatibility
-  bridge or duplicate synchronous process adapter remains.
-- `ShaulaPreviewDocument` owns output-affecting preview model state. GTK widgets,
-  view state, tools, gestures, and rendering remain in the C preview surface.
+- `ui` holds every foreign call. GTK callbacks only append to a fixed queue in C
+  memory; `ui.Desk` turns it into one event at a time for ordinary Blood code,
+  so no Blood value is ever shared with C.
+- Callbacks from which GTK expects a `gboolean` return `i32`. A `bool` fills only
+  the low byte, and GTK reads all four.
+- `overlay/region.blood` decides what each pointer event does to the region and
+  knows nothing of GTK; `overlay/main.blood` is the window and
+  `overlay/paint.blood` draws it.
+- `preview/page.blood` is the document, its undo history, and what is chosen.
+  `marks.blood`, `geometry.blood`, `grips.blood`, and `pixels.blood` are pure;
+  `pointer.blood`, `text.blood`, and `commands.blood` turn input into edits;
+  `canvas.blood` and `ink.blood` draw; `output.blood` saves, copies, and pastes;
+  `compose.blood` adds images and space; `styles.blood` remembers tool styles
+  between runs.
 
 ## Plugin Optionality Rule
 

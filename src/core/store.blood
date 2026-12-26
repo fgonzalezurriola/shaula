@@ -1,0 +1,265 @@
+namespace shaula
+
+/// A rectangle in the compositor's global logical coordinates.
+@derive(Copy, Eq)
+pub struct Area { pub x: i32, pub y: i32, pub w: u32, pub h: u32 }
+
+/// Shows as grim and the public geometry fields spell it.
+pub fn Area.text(a: Area) -> str { "${a.x},${a.y} ${a.w}x${a.h}" }
+
+/// The lock that lets one capture run at a time. Closing it lets go of it, and
+/// so does the end of the process.
+pub enum Lock { Held { fd: std.os.Fd }, Busy, Failed }
+
+pub fn capture_lock() -> Lock needs { std.sys.Env, std.sys.Fs } {
+    let path = runtime_path("capture.lock")
+    if (try make_dirs(parent(path), 0o755)) is .Err(_) { return .Failed }
+    // NoFollow matters for the shared /tmp/shaula fallback.
+    let .Ok(fd) = (try std.sys.Fs.open(path, .ReadWriteCreateNoFollow)) else { return .Failed }
+    match (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) {
+        .Ok(_) => .Held(move fd)
+        .Err(e) => {
+            std.sys.close_quiet(move fd)
+            if e.kind is .WouldBlock { .Busy } else { .Failed }
+        }
+    }
+}
+
+/// Waits for a lock file and holds it until the descriptor is closed.
+pub fn lock_file(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    let .Ok(fd) = (try std.sys.Fs.open(path, .ReadWriteCreateNoFollow)) else { return .None }
+    if (try std.sys.Fs.lock(fd, .Exclusive)) is .Ok(_) { return .Some(move fd) }
+    std.sys.close_quiet(move fd)
+    .None
+}
+
+/// A directory of the session for this kind of file, created on first use.
+pub fn session_dir(name: str, mode: u32) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let dir = runtime_path(name)
+    if (try make_dirs(dir, mode)) is .Ok(_) { .Some(dir) } else { .None }
+}
+
+pub fn history_path() -> str needs { std.sys.Env } {
+    match var("SHAULA_HISTORY_FILE") {
+        .Some(p) => p.clone()
+        .None => std.path.join(state_dir(), "shaula/history/latest.v1")
+    }
+}
+
+/// One line of the history, which keeps the last 20 captures, newest first.
+pub struct Past { pub path: str, pub mime: str, pub w: u32, pub h: u32, pub backend: str, pub at: str }
+
+/// The history as stored. Lines that do not parse are skipped, not repaired.
+pub fn past_captures() -> Vec<Past> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<Past> = []
+    let text = std.sys.Fs.read_text(history_path()) ?? ""
+    for line in text.split("\n") {
+        let f = line.split("|")
+        if out.len() >= 20 || f.len() < 6 { continue }
+        let .Some(w) = size32(f[2]) else { continue }
+        let .Some(h) = size32(f[3]) else { continue }
+        out.push(Past { path: f[0].clone(), mime: f[1].clone(), w, h, backend: f[4].clone(), at: f[5].clone() })
+    }
+    out
+}
+
+/// Puts a capture first in the history. False when it could not be stored,
+/// also for paths holding the bytes that separate fields and lines.
+pub fn remember_past(p: Past) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if p.path.contains("|") || p.path.contains("\n") { return false }
+    let file = history_path()
+    if (try make_dirs(parent(file), 0o755)) is .Err(_) { return false }
+    let text = "${p.path}|${p.mime}|${p.w}|${p.h}|${p.backend}|${p.at}\n"
+    let kept: u64 = 1
+    for line in (std.sys.Fs.read_text(file) ?? "").split("\n") {
+        if line.is_empty() || kept >= 20 { continue }
+        text.push("$line\n")
+        kept += 1
+    }
+    (try put_file(file, text)) is .Ok(_)
+}
+
+pub fn Past.json(p: Past, id: u64) -> str {
+    Obj.new()
+        .text("id", "$id")
+        .text("path", p.path)
+        .text("mime", p.mime)
+        .raw("dimensions", Obj.new().int("width", p.w.to_i64()).int("height", p.h.to_i64()).end())
+        .text("backend_used", p.backend)
+        .text("timestamp", p.at)
+        .end()
+}
+
+/// The region `capture previous-area` repeats.
+pub fn previous_area() -> Option<Area> needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(runtime_path("previous-area.v1")) ?? ""
+    let .Ok(line) = (try text.strip_suffix("\n")) else { return .None }
+    let f = line.split("|")
+    if f.len() != 4 { return .None }
+    let .Some(x) = int32(f[0]) else { return .None }
+    let .Some(y) = int32(f[1]) else { return .None }
+    let .Some(w) = size32(f[2]) else { return .None }
+    let .Some(h) = size32(f[3]) else { return .None }
+    .Some(Area { x, y, w, h })
+}
+
+pub fn remember_area(a: Area) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = runtime_path("previous-area.v1")
+    let text = "${a.x}|${a.y}|${a.w}|${a.h}\n"
+    (try make_dirs(parent(path), 0o755)) is .Ok(_) && (try put_file(path, text)) is .Ok(_)
+}
+
+/// Whole decimal numbers inside the range the type has; anything else is `.None`.
+pub fn int32(s: str) -> Option<i32> {
+    let got: Option<i64> = try std.text.parse_i64(s)
+    let .Some(n) = got else { return .None }
+    if n < -2147483648 || n > 2147483647 { .None } else { .Some(n.to_i32()) }
+}
+
+pub fn size32(s: str) -> Option<u32> {
+    let got: Option<u64> = try std.text.parse_u64(s)
+    let .Some(n) = got else { return .None }
+    if n == 0 || n > 4294967295 { .None } else { .Some(n.to_u32()) }
+}
+
+pub const DEFAULT_FOLDER: str = "~/Pictures/shaula"
+pub const DEFAULT_TEMPLATE: str = "{date}-{time}"
+
+priv fn has_byte(s: [u8], bad: u8 -> bool) -> bool { s.any(bad) }
+
+/// A screenshots folder that can be written to TOML as it is and does not
+/// depend on the working directory.
+pub fn valid_folder(folder: str) -> bool {
+    if !std.path.is_abs(folder) && folder != "~" && !folder.starts_with("~/") { return false }
+    !has_byte(folder, { c => c < 0x20 || c == '\\' || c == '"' })
+}
+
+/// A file name without extension or directories, where only `{date}`,
+/// `{time}` and `{datetime}` stand for something else.
+pub fn valid_template(t: str) -> bool {
+    if t.is_empty() || t.len() > 120 || t.starts_with(".") || t.ends_with(".") || t.ends_with(" ")
+        || std.text.eq_ignore_ascii_case(t, ".png") || t.ends_with(".png") { return false }
+    let plain = t.replace("{datetime}", "x").replace("{date}", "x").replace("{time}", "x")
+    !has_byte(plain, { c => c < 0x20 || c == '{' || c == '}' || c == '/' || c == '\\' || c == ':' || c == '"' })
+}
+
+/// `path` with a leading `~` replaced by the home directory.
+pub fn under_home(path: str) -> str needs { std.sys.Env } {
+    if path == "~" { return home() }
+    if path.starts_with("~/") { return std.path.join(home(), path.strip_prefix("~/") ?? "") }
+    path.clone()
+}
+
+/// The absolute screenshots folder, created when `create` says so.
+/// `Refused` says why it cannot be used.
+pub fn save_dir(folder: str, create: bool) -> str needs { std.sys.Env, std.sys.Fs } fails { Refused } {
+    let given = if folder.is_empty() { DEFAULT_FOLDER } else { folder.clone() }
+    if !valid_folder(given) {
+        fail refused("ERR_OUTPUT_PATH_INVALID", "The screenshot folder must be an absolute path or start with ~/.")
+    }
+    let dir = std.path.normalize(under_home(given))
+    if create {
+        try { make_dirs(dir, 0o755)? } catch {
+            std.sys.IoError { kind, .. } => fail refused("ERR_OUTPUT_PATH_INVALID", "Could not create screenshot folder $dir: ${kind.message()}")
+        }
+    }
+    if !is_dir(dir) || !can_write(dir) {
+        fail refused("ERR_OUTPUT_PATH_INVALID", "Screenshot folder is not writable: $dir")
+    }
+    dir
+}
+
+/// Whether a file can be created in `dir`: tried for real, since mode bits
+/// say nothing about read-only mounts.
+priv fn can_write(dir: str) -> bool needs { std.sys.Fs } {
+    let probe = std.path.join(dir, ".shaula-${std.os.current_pid()}")
+    let .Ok(fd) = (try std.sys.Fs.open(probe, .CreateNew)) else { return false }
+    std.sys.close_quiet(move fd)
+    (try std.sys.Fs.remove(probe)) is .Ok(_)
+}
+
+/// `template` with its tokens replaced by the local time, and `.png`.
+pub fn save_name(template: str, now: std.time.DateTime) -> str fails { Refused } {
+    let t = if template.is_empty() { DEFAULT_TEMPLATE } else { template.clone() }
+    if !valid_template(t) { fail refused("ERR_OUTPUT_PATH_INVALID", "Filename template is invalid.") }
+    let date = std.time.format_civil(now, "%Y%m%d")
+    let time = std.time.format_civil(now, "%H%M%S")
+    t.replace("{datetime}", "$date-$time").replace("{date}", date).replace("{time}", time).concat(".png")
+}
+
+/// A path in `dir` that does not exist yet: the template's name, or the same
+/// with `-2`, `-3` and so on.
+pub fn unique_path(dir: str, template: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
+    let now = std.time.local(std.sys.Clock.wall()) ?? std.time.utc(std.sys.Clock.wall())
+    let name = save_name(template, now)?
+    let stem = name[0..name.len() - 4]
+    for n in 1..1001 {
+        let path = if n == 1 { std.path.join(dir, name) } else { std.path.join(dir, "$stem-$n.png") }
+        if !exists(path) { return path }
+    }
+    fail refused("ERR_OUTPUT_PATH_INVALID", "Could not allocate a unique screenshot filename.")
+}
+
+priv struct Kept { path: str, at: i64, size: u64 }
+
+priv const RECENT_ITEMS: u64 = 12
+priv const RECENT_BYTES: u64 = 268_435_456
+
+priv fn recent_dir() -> str needs { std.sys.Env } { std.path.join(cache_dir(), "shaula/recent-captures") }
+
+/// Regular files of `dir` that pass `keep`, newest first. Links are left out,
+/// so nothing outside the directory can be listed or removed through it.
+priv fn newest(dir: str, prefix: str, suffix: str) -> Vec<Kept> needs { std.sys.Fs } {
+    let out: Vec<Kept> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !(e.kind is .File) || !e.name.starts_with(prefix) || !e.name.ends_with(suffix) { continue }
+        let path = std.path.join(dir, e.name)
+        let .Ok(st) = (try std.sys.Fs.lstat(path)) else { continue }
+        if st.kind is .File { out.push(Kept { path, at: st.modified.ns, size: st.len }) }
+    }
+    // Names embed the time, so they order files the clock cannot tell apart.
+    out.sort_by { a, b => if a.at != b.at { b.at.cmp(a.at) } else { b.path.cmp(a.path) } }
+    out
+}
+
+/// Recent captures for Preview compositions, newest first. The cache keeps at
+/// most 12 images and 256 MiB: what does not fit is deleted here.
+pub fn recent_captures() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = []
+    let bytes: u64 = 0
+    for k in newest(recent_dir(), "", ".png") {
+        if out.len() < RECENT_ITEMS && k.size <= RECENT_BYTES - bytes {
+            bytes += k.size
+            out.push(k.path.clone())
+        } else {
+            let _ = try std.sys.Fs.remove(k.path)
+        }
+    }
+    out
+}
+
+/// Copies a capture to the cache. A capture is good even when this fails.
+pub fn remember_capture(source: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let dir = recent_dir()
+    if (try make_dirs(dir, 0o700)) is .Err(_) { return false }
+    let us = std.sys.Clock.wall().ns / 1000
+    for n in 0..1000 {
+        let to = std.path.join(dir, "capture-$us-$n.png")
+        if exists(to) { continue }
+        let copied = (try std.sys.Fs.copy_file_with(source, to, std.sys.CopyOptions { overwrite: .FailIfExists })) is .Ok(_)
+        let _ = recent_captures()
+        return copied
+    }
+    false
+}
+
+test "templates" {
+    let t = std.time.DateTime {
+        date: std.time.Date { year: 2026, month: 3, day: 9 }
+        time: std.time.TimeOfDay { hour: 7, minute: 5, second: 1, nano: 0 }
+    }
+    assert save_name("a {date}_{time} {datetime}", t)? == "a 20260309_070501 20260309-070501.png"
+    assert valid_template("{date}") && !valid_template("{day}") && !valid_template("a/b") && !valid_template("x.png")
+    assert !valid_template("") && !valid_template(".hidden") && !valid_template("x ")
+    assert valid_folder("~/x") && valid_folder("/x") && !valid_folder("x") && !valid_folder("~x")
+}

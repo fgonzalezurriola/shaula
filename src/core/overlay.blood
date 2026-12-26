@@ -1,0 +1,181 @@
+namespace shaula
+
+/// What the user asked for when confirming a region.
+@derive(Copy, Eq)
+pub enum Action { Capture, Copy, Save }
+
+pub fn Action.token(a: Action) -> str {
+    match a {
+        .Capture => "capture"
+        .Copy => "copy"
+        .Save => "save"
+    }
+}
+
+/// A region the overlay returned: in global coordinates, inside its surface,
+/// and where that surface sits. Cropping a frozen frame needs all three.
+pub struct Picked {
+    pub action: Action
+    pub at: Area
+    pub local: Area
+    pub surface: Area
+    pub output: Option<str> = .None
+    pub aspect: str = "Free"
+}
+
+/// The one line `shaula-overlay` prints before it exits.
+pub enum Outcome { Picked { got: Picked }, Cancelled { at: Option<Area> }, Failed { code: str, message: str } }
+
+priv fn Obj.area(move o: Obj, k: str, a: Area) -> Obj { o.raw(k, sides(Obj.new(), a)) }
+
+priv fn sides(move o: Obj, a: Area) -> str {
+    o.int("x", a.x.to_i64()).int("y", a.y.to_i64()).int("width", a.w.to_i64()).int("height", a.h.to_i64()).end()
+}
+
+pub fn Outcome.json(o: Outcome) -> str {
+    match o {
+        .Picked(p) => Obj.new()
+            .text("status", "ok")
+            .text("action", p.action.token())
+            .text("aspect", p.aspect)
+            .area("geometry", p.at)
+            .area("local_geometry", p.local)
+            .raw("output", sides(Obj.new().maybe("name", p.output), p.surface))
+            .raw("error", "null")
+            .end()
+        .Cancelled(at) => {
+            let o = Obj.new().text("status", "cancel").text("action", "cancel")
+            let o = match at {
+                .Some(a) => (move o).area("geometry", a)
+                .None => (move o).raw("geometry", "null")
+            }
+            o.raw("error", "null").end()
+        }
+        .Failed { code, message } => Obj.new()
+            .text("status", "error")
+            .text("action", "cancel")
+            .raw("geometry", "null")
+            .raw("error", Obj.new().text("code", code).text("message", message).end())
+            .end()
+    }
+}
+
+/// `.None` for anything the contract does not allow; the caller reports
+/// ERR_OVERLAY_PROTOCOL_INVALID or ERR_OVERLAY_UNAVAILABLE.
+pub fn parse_outcome(text: str) -> Option<Outcome> {
+    let v = std.json.Value.parse(text) ?? std.json.Value.Null
+    let action = child(v, "action").as_str() ?? { return .None }
+    match child(v, "status").as_str() ?? "" {
+        "ok" => {
+            let a: Action = match action {
+                "capture" => .Capture
+                "copy" => .Copy
+                "save" => .Save
+                _ => { return .None }
+            }
+            let at = given_area(v, "geometry") ?? { return .None }
+            let local = if child(v, "local_geometry").is_null() { at } else { given_area(v, "local_geometry") ?? { return .None } }
+            let surface = if child(v, "output").is_null() { at } else { given_area(v, "output") ?? { return .None } }
+            .Some(.Picked(Picked { action: a, at, local, surface, output: child(child(v, "output"), "name").as_str() }))
+        }
+        "cancel" => {
+            if action != "cancel" { return .None }
+            if child(v, "geometry").is_null() { return .Some(.Cancelled(.None)) }
+            let at = given_area(v, "geometry") ?? { return .None }
+            .Some(.Cancelled(.Some(at)))
+        }
+        "error" => {
+            let code = child(child(v, "error"), "code").as_str() ?? ""
+            let message = child(child(v, "error"), "message").as_str() ?? ""
+            if action != "cancel" || code.is_empty() || message.is_empty() || !child(v, "geometry").is_null() { return .None }
+            .Some(.Failed { code, message })
+        }
+        _ => .None
+    }
+}
+
+priv fn given_area(v: std.json.Value, key: str) -> Option<Area> {
+    let a = child(v, key)
+    let x = whole32(child(a, "x")) ?? { return .None }
+    let y = whole32(child(a, "y")) ?? { return .None }
+    let w = whole32(child(a, "width")) ?? { return .None }
+    let h = whole32(child(a, "height")) ?? { return .None }
+    if w <= 0 || h <= 0 { return .None }
+    .Some(Area { x, y, w: w.to_u32(), h: h.to_u32() })
+}
+
+priv fn whole32(v: std.json.Value) -> Option<i32> { int32("${v.as_i64() ?? { return .None }}") }
+
+/// What `shaula-preview` reports when its window closes. Missing or mistyped
+/// fields keep these defaults.
+pub struct Previewed {
+    pub closed: bool = false
+    pub action: str = "unknown"
+    pub copied: bool = false
+    pub saved: bool = false
+    pub saved_path: Option<str> = .None
+}
+
+/// `.None` when the text is not one JSON object.
+pub fn parse_previewed(text: str) -> Option<Previewed> {
+    let v = std.json.Value.parse(text) ?? { return .None }
+    if !v.is_object() { return .None }
+    let action = child(v, "action").as_str() ?? ""
+    let path = child(v, "saved_path").as_str() ?? ""
+    .Some(Previewed {
+        closed: child(v, "closed").as_bool() ?? false
+        action: if one_of(action, "close copy save discard") { action } else { "unknown" }
+        copied: child(v, "copied").as_bool() ?? false
+        saved: child(v, "saved").as_bool() ?? false
+        saved_path: if path.is_empty() { .None } else { .Some(path) }
+    })
+}
+
+/// The size a PNG file states, once its chunks prove it is whole. Decoding it
+/// would cost more than the capture; a cut-off or foreign file still fails.
+pub fn png_size(path: str) -> Option<(u32, u32)> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read(path) ?? { return .None }
+    whole_png(data.view_of())
+}
+
+priv fn whole_png(d: [u8]) -> Option<(u32, u32)> {
+    if !is_png(d) || d.len() < 45 { return .None }
+    let at: u64 = 8
+    while at + 12 <= d.len() {
+        let len = be32(d, at).to_u64()
+        let kind = d[at + 4..at + 8]
+        if len > d.len() - at - 12 { return .None }
+        if at == 8 && !(len == 13 && std.bytes.starts_with(kind, "IHDR")) { return .None }
+        if std.bytes.starts_with(kind, "IEND") {
+            let w = be32(d, 16)
+            let h = be32(d, 20)
+            return if w == 0 || h == 0 { .None } else { .Some((w, h)) }
+        }
+        at += len + 12
+    }
+    .None
+}
+
+priv fn be32(d: [u8], at: u64) -> u32 {
+    let n: u32 = 0
+    for i in at..at + 4 { n = (n << 8) | d[i].to_u32() }
+    n
+}
+
+test "an outcome reads back as it was written" {
+    let a = Area { x: -10, y: 5, w: 30, h: 40 }
+    let p = Picked { action: .Copy, at: a, local: Area { x: 1, y: 2, w: 30, h: 40 }, surface: Area { x: -11, y: 3, w: 1920, h: 1080 }, output: .Some("DP-1") }
+    let text = Outcome.json(.Picked(p))
+    assert parse_outcome(text) is .Some(.Picked(q)) && q.action is .Copy && q.at == a && q.surface.w == 1920 && q.output == .Some("DP-1")
+    assert parse_outcome(Outcome.json(.Cancelled(.None))) is .Some(.Cancelled(.None))
+    assert parse_outcome(Outcome.json(.Failed { code: "E", message: "m" })) is .Some(.Failed { .. })
+}
+
+test "the overlay protocol is strict" {
+    assert parse_outcome("") is .None
+    assert parse_outcome(r#"{"status":"ok","action":"cancel","geometry":{"x":0,"y":0,"width":1,"height":1}}"#) is .None
+    assert parse_outcome(r#"{"status":"ok","action":"copy","geometry":{"x":0,"y":0,"width":0,"height":1}}"#) is .None
+    assert parse_outcome(r#"{"status":"ok","action":"copy","geometry":{"x":0,"y":0,"width":1.5,"height":1}}"#) is .None
+    assert parse_outcome(r#"{"status":"error","action":"cancel","error":{"code":"","message":"m"}}"#) is .None
+    assert parse_outcome(r#"{"status":"ok","action":"save","geometry":{"x":7,"y":8,"width":9,"height":1}}"#) is .Some(.Picked(q)) && q.local.x == 7 && q.surface.w == 9
+}

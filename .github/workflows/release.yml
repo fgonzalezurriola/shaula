@@ -79,18 +79,18 @@ jobs:
                 binutils \
                 build-essential \
                 ca-certificates \
+                clang \
+                curl \
                 dbus-daemon \
                 file \
                 git \
                 jq \
                 librsvg2-bin \
+                lld \
                 meson \
                 ninja-build \
                 pkg-config \
                 libgtk-4-dev \
-                libgdk-pixbuf-2.0-dev \
-                libjson-glib-dev \
-                libcairo2-dev \
                 libwayland-dev \
                 wl-clipboard \
                 wayland-protocols
@@ -109,15 +109,15 @@ jobs:
               meson install -C /tmp/gtk4-layer-shell/build
               ldconfig
 
+              scripts/install-blood.sh /opt/blood
+              export PATH="/opt/blood:${PATH}"
+
               build_dir="build-release-${ARCH}"
               output_dir="dist/${ARCH}"
               rm -rf "${build_dir}" "${output_dir}"
               meson setup "${build_dir}" \
                 --prefix=/usr \
-                --buildtype=release \
-                --strip \
-                -Db_lto=true \
-                -Dwerror=true
+                --buildtype=release
               meson compile -C "${build_dir}"
               meson test -C "${build_dir}" --print-errorlogs
 

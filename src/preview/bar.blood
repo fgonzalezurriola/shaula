@@ -1,0 +1,485 @@
+namespace shaula.preview
+
+/// The controls above the canvas that change after they are built.
+struct Bar {
+    undo: ui.Obj
+    redo: ui.Obj
+    tools: Vec<(Tool, ui.Obj)>
+    menu: ui.Obj
+    swatch: ui.Obj
+    hex: ui.Obj
+    size: ui.Obj
+    zoom: ui.Obj
+}
+
+/// The controls that change how one kind of thing looks.
+struct Panel {
+    kind: Kind
+    box: ui.Obj
+    color: Option<ui.Obj> = .None
+    width: Option<ui.Obj> = .None
+    faint: Option<ui.Obj> = .None
+    choices: Vec<(Choice, ui.Obj)> = []
+}
+
+/// One button of a panel: what it sets.
+@derive(Copy, Eq)
+enum Choice { Line(Dash), Fill, Round(bool), Size(f64), Sketch(bool), Side(Side) }
+
+/// The style after the button is pressed. `now` is what the panel shows, which
+/// the only button that turns itself off has to go by.
+fn Choice.of(c: Choice, s: Style, now: Style) -> Style {
+    match c {
+        .Line(d) => Style { dash: d, ..s }
+        .Fill => Style { filled: !now.filled, ..s }
+        .Round(on) => Style { round: on, ..s }
+        .Size(px) => Style { width: px, ..s }
+        .Sketch(on) => Style { sketch: on, ..s }
+        .Side(to) => Style { side: to, ..s }
+    }
+}
+
+priv fn Choice.on(c: Choice, s: Style) -> bool { if c == .Fill { s.filled } else { c.of(s, s) == s } }
+
+/// What a button shows: a drawing of the icon set, one drawn here, or text.
+enum Face { Icon(str), Back, Sharp, Rounded, Filled, Text(str), Type(bool) }
+
+/// What building a widget needs, and the faces nobody has seen yet. `group` is
+/// the bar or panel being built.
+struct Kit { desk: ui.Desk<Act>, group: ui.Obj, faces: Vec<Blank> = [] }
+
+/// A widget whose face is drawn when its group is first shown. By then it has
+/// its place, so it knows its colour, and icons cost 2 ms each: most panels
+/// never open.
+struct Blank { widget: ui.Obj, face: Face, group: ui.Obj }
+
+priv fn Kit.face(mut k: Kit, f: Face) -> ui.Obj needs { ui.Gtk } {
+    match f {
+        .Text(t) => ui.label(t)
+        .Type(sketch) => ui.label("Ab").class(if sketch { "shaula-type-sketch" } else { "shaula-type-plain" }).wide()
+        .Icon(_) => {
+            let i = ui.Gtk.icon_blank().sized(16, 16).at(.Center, .Center)
+            ui.Gtk.icon_size(i, 16)
+            k.faces.push(Blank { widget: i, face: f.clone(), group: k.group })
+            i
+        }
+        _ => {
+            let p = ui.Gtk.picture().sized(28, 28)
+            k.faces.push(Blank { widget: p, face: f.clone(), group: k.group })
+            p
+        }
+    }
+}
+
+/// Draws the faces of what has just been shown for the first time.
+fn App.draw_faces(mut a: App) needs { shaula.Sys, ui.Gtk } {
+    let later: Vec<Blank> = []
+    for b in a.faces {
+        if !b.group.is_shown() {
+            later.push(b.clone())
+            continue
+        }
+        let ink = b.widget.ink()
+        if b.face is .Icon(name) {
+            let css = "rgba(${byte_of(ink.r)},${byte_of(ink.g)},${byte_of(ink.b)},${ink.a})"
+            let file = "${a.icons}/hicolor/scalable/actions/shaula-$name-symbolic.svg"
+            let svg = std.sys.Fs.read_text(file) ?? ""
+            if !b.widget.svg(svg.replace("currentColor", css), 16) { ui.Gtk.icon_named(b.widget, ui.z("image-missing-symbolic")) }
+        } else {
+            ui.draw(b.widget, 28, 28) { p => b.face.draw(p, Color { r: ink.r.to_f64(), g: ink.g.to_f64(), b: ink.b.to_f64(), a: ink.a.to_f64() }) }
+        }
+    }
+    a.faces = later
+}
+
+priv fn byte_of(share: f32) -> u64 { (share.to_f64() * 255.0).round().to_u64() }
+
+priv fn Face.draw(f: Face, p: ui.Pen, ink: Color) needs { ui.Gtk } {
+    let n = 28.0
+    let r = Area { x: n * 0.24, y: n * 0.32, w: n * 0.52, h: n * 0.36 }
+    color(p, ink.alpha(ink.a * 0.92))
+    match f {
+        .Back => {
+            ui.Gtk.cap(p, 1)
+            ui.Gtk.join(p, 1)
+            trace(p, [at(n * 0.62, n * 0.28), at(n * 0.38, n * 0.50), at(n * 0.62, n * 0.72)])
+            p.stroke(2.1)
+        }
+        .Sharp => {
+            box(p, r)
+            p.stroke(1.8)
+        }
+        .Rounded => {
+            round_path(p, r, r.h * 0.35)
+            p.stroke(1.8)
+        }
+        _ => {
+            p.rect(n * 0.26, n * 0.30, n * 0.48, n * 0.40)
+            ui.Gtk.fill_keep(p)
+            p.stroke(1.6)
+        }
+    }
+}
+
+/// The folder with the icon set: beside the installed program, or the source
+/// tree when it runs from there.
+fn icon_folder() -> str needs { shaula.Sys } {
+    let own = std.path.join(shaula.parent(shaula.self_path() ?? ""), "../share/icons")
+    if shaula.is_dir("$own/hicolor") { own } else { shaula.absolute("src/preview/icons") }
+}
+
+priv fn Kit.button(mut k: Kit, f: Face, hint: str, move act: Act) -> ui.Obj needs { ui.Gtk } {
+    let b = ui.Gtk.button()
+    ui.Gtk.button_child(b, k.face(f))
+    k.desk.click(b, move act).hint(hint).class("flat").at(.Fill, .Center)
+}
+
+priv fn Kit.toggle(mut k: Kit, child: ui.Obj, hint: str, move act: Act) -> ui.Obj needs { ui.Gtk } {
+    let b = ui.Gtk.toggle_button()
+    ui.Gtk.button_child(b, child)
+    k.desk.click(b, move act).hint(hint).class("flat").at(.Fill, .Center)
+}
+
+priv struct ToolRow { tool: Tool, icon: str, name: str, badge: str }
+
+const TOOLS: [ToolRow; 12] = [
+    ToolRow { tool: .Hand, icon: "hand", name: "Pan (hold Space)", badge: "" }
+    ToolRow { tool: .Crop, icon: "crop", name: "Crop", badge: "" }
+    ToolRow { tool: .Select, icon: "select", name: "Select (V)", badge: "1" }
+    ToolRow { tool: .Frame, icon: "rectangle", name: "Rectangle (R)", badge: "2" }
+    ToolRow { tool: .Arrow, icon: "arrow", name: "Arrow (A)", badge: "3" }
+    ToolRow { tool: .Line, icon: "line", name: "Line (L)", badge: "4" }
+    ToolRow { tool: .Text, icon: "text", name: "Text (T)", badge: "5" }
+    ToolRow { tool: .Pen, icon: "pen", name: "Pen (P/X)", badge: "6" }
+    ToolRow { tool: .Marker, icon: "highlight", name: "Highlight (H)", badge: "7" }
+    ToolRow { tool: .Measure, icon: "measure", name: "Measure", badge: "8" }
+    ToolRow { tool: .Light, icon: "spotlight", name: "Spotlight", badge: "9" }
+    ToolRow { tool: .Eraser, icon: "eraser", name: "Eraser (E)", badge: "0" }
+]
+
+priv struct MenuRow { what: Do, icon: str, name: str, hint: str, ends: bool = false }
+
+const MENU: [MenuRow; 8] = [
+    MenuRow { what: .Fit, icon: "fit-to-screen", name: "Fit to screen", hint: "Fit to screen (F)" }
+    MenuRow { what: .Actual, icon: "actual-size", name: "Actual size", hint: "Actual size" }
+    MenuRow { what: .Reset, icon: "discard", name: "Reset annotations", hint: "Reset annotations", ends: true }
+    MenuRow { what: .PasteOutside, icon: "paste", name: "Paste text/image", hint: "Insert clipboard text or image (Ctrl+Shift+V)" }
+    MenuRow { what: .AddImages, icon: "more", name: "Add images…", hint: "Add images and expand canvas" }
+    MenuRow { what: .ExpandCanvas, icon: "more", name: "Expand canvas…", hint: "Add space to the right or bottom" }
+    MenuRow { what: .SaveAs, icon: "save", name: "Save As", hint: "Save As (Ctrl+Shift+S)" }
+    MenuRow { what: .OpenFolder, icon: "more", name: "Open preview directory", hint: "Open preview directory" }
+]
+
+/// Builds the bar over the canvas. The whole of it always fits: the window
+/// cannot get narrower than what it needs.
+fn Kit.bar(mut k: Kit, copies: bool) -> (ui.Obj, Bar) needs { ui.Gtk } {
+    let header = ui.Gtk.header().class("shaula-preview-toolbar").wide().sized(-1, 56)
+    k.group = header
+    let undo = k.button(.Icon("undo"), "Undo (Ctrl+Z)", .Do(.Undo)).sized(32, 32)
+    let redo = k.button(.Icon("redo"), "Redo (Ctrl+Shift+Z)", .Do(.Redo)).sized(32, 32)
+    let left = ui.row(2).at(.Start, .Center).sized(646, -1)
+        .with(k.button(.Icon("copy"), "Copy image (Ctrl+C)", .Do(.Copy)).sized(32, 32))
+        .with(k.button(.Icon("save"), "Save (Ctrl+S)", .Do(.Save)).sized(32, 32))
+        .with(undo).with(redo)
+    let tools: Vec<(Tool, ui.Obj)> = []
+    for t in TOOLS {
+        let b = k.toggle(k.badged(t.icon, t.badge), t.name, .Do(.Use(t.tool))).sized(32, 32)
+        tools.push((t.tool, b))
+        let _ = left.with(b)
+    }
+    let (more, menu) = k.menu()
+    let _ = left.with(more)
+
+    let swatch = ui.Gtk.picture().sized(16, 16).at(.Fill, .Center).hint("Click to use sampled color")
+    k.desk.presses(swatch, .Swatch)
+    let hex = figures("", 72, 0.0).hint("Tab to copy color; click swatch to use")
+    let size = figures("", 81, 1.0).class("dim-label").class("shaula-small")
+    let zoom = figures("", 81, 1.0).class("dim-label").class("shaula-small")
+    let sample = ui.column(0).at(.Fill, .Center)
+        .with(ui.row(4).at(.Center, .Fill).with(swatch).with(hex))
+        .with(ui.label("[Tab copy]").class("dim-label").class("shaula-small"))
+    let facts = ui.row(4).at(.Fill, .Center).with(sample).with(ui.column(0).at(.Fill, .Center).with(size).with(zoom))
+    ui.Gtk.margin_end(facts, 8)
+    let done = k.button(.Icon("done"), if copies { "Save and copy (Enter)" } else { "Save (Enter)" }, .Do(.Finish)).sized(32, 32).class("suggested-action")
+    done.mark("flat", false)
+    let right = ui.row(6).at(.End, .Center).with(facts).with(done).with(k.button(.Icon("close"), "Close", .Do(.Close)).sized(32, 32))
+    ui.Gtk.header_buttons(header, false)
+    ui.Gtk.header_title(header, ui.row(0).wide())
+    ui.Gtk.header_start(header, left)
+    ui.Gtk.header_end(header, right)
+    (header, Bar { undo, redo, tools, menu, swatch, hex, size, zoom })
+}
+
+/// An icon with the digit that picks its tool, if one does.
+priv fn Kit.badged(mut k: Kit, icon: str, badge: str) -> ui.Obj needs { ui.Gtk } {
+    // Its style lets it stick out of the button by what is over 22x22 px.
+    let o = ui.Gtk.overlay().at(.Center, .Center).class("shaula-badged")
+    ui.Gtk.overlay_child(o, k.face(.Icon(icon.clone())))
+    if !badge.is_empty() { ui.Gtk.overlay_add(o, ui.label(badge).class("shaula-shortcut-badge").at(.End, .End)) }
+    o
+}
+
+priv fn Kit.menu(mut k: Kit) -> (ui.Obj, ui.Obj) needs { ui.Gtk } {
+    let rows = ui.column(2).margin(6, 6)
+    for m in MENU {
+        let b = ui.Gtk.button()
+        ui.Gtk.button_child(b, ui.row(8).with(k.face(.Icon(m.icon.clone()))).with(ui.label(m.name).at(.Start, .Fill).wide()))
+        let _ = rows.with(k.desk.click(b, .Do(m.what)).hint(m.hint).class("flat"))
+        if m.ends { let _ = rows.with(ui.Gtk.separator(0).margin(0, 4)) }
+    }
+    let menu = ui.Gtk.popover().class("shaula-preview-popover")
+    ui.Gtk.popover_child(menu, rows)
+    let b = ui.Gtk.menu_button().hint("More").class("flat").at(.Fill, .Center).sized(32, 32)
+    ui.Gtk.menu_button_child(b, k.face(.Icon("more")))
+    ui.Gtk.menu_button_opens(b, menu)
+    (b, menu)
+}
+
+/// A label whose width does not change with what it says.
+priv fn figures(text: str, width: i32, side: f32) -> ui.Obj needs { ui.Gtk } {
+    let l = ui.label(text).class("shaula-figures").at(.Fill, .Center).sized(width, -1)
+    ui.Gtk.label_most(l, 12)
+    ui.Gtk.label_xalign(l, side)
+    l
+}
+
+priv fn floating() -> ui.Obj needs { ui.Gtk } {
+    let b = ui.row(6).class("shaula-properties-panel").at(.End, .Start)
+    ui.Gtk.margin_top(b, 16)
+    ui.Gtk.margin_end(b, 16)
+    b.show(false)
+    b
+}
+
+/// The buttons for what is picked, whose hints depend on what that is.
+fn Kit.actions(mut k: Kit) -> (ui.Obj, Vec<(Do, ui.Obj)>) needs { ui.Gtk } {
+    let b = floating()
+    k.group = b
+    let out: Vec<(Do, ui.Obj)> = []
+    let rows: [(Do, str, str); 6] = [
+        (.Duplicate, "copy", ""), (.CropTo, "crop", ""), (.Blur, "blur", "Blur selected region")
+        (.Erase, "erase", "Erase selected region"), (.LightUp, "spotlight", "Spotlight selected region"), (.Delete, "trash", "")
+    ]
+    for (what, icon, hint) in rows {
+        let w = k.button(.Icon(icon.clone()), hint, .Do(what)).sized(28, 28)
+        out.push((what, w))
+        let _ = b.with(w)
+    }
+    (b, out)
+}
+
+/// The names in the hints of a panel: of its colour, then of its width.
+priv fn Kind.hints(k: Kind) -> (str, str) {
+    match k {
+        .Arrow => ("Arrow color", "Arrow stroke width")
+        .Frame => ("Rectangle color", "Rectangle stroke width")
+        .Pen => ("Pen color", "Pen stroke width")
+        .Marker => ("Highlight color", "Highlight width")
+        .Words => ("Text color", "")
+        .Ruler => ("Measure color", "Measure stroke width")
+        .Light => ("Spotlight border color", "Spotlight border width")
+        .Eraser => ("", "Eraser size")
+    }
+}
+
+priv fn Kind.groups(k: Kind) -> Vec<Vec<(Choice, Face, str)>> {
+    match k {
+        .Arrow => [[
+            (.Line(.Solid), .Icon("line-solid"), "Normal arrow stroke")
+            (.Line(.Dashed), .Icon("line-dashed"), "Dashed arrow stroke")
+            (.Line(.Dotted), .Icon("line-dotted"), "Dotted arrow stroke")
+        ]]
+        .Frame => [
+            [(.Line(.Solid), .Icon("line-solid"), "Normal rectangle stroke"), (.Line(.Dashed), .Icon("line-dashed"), "Dashed rectangle stroke")]
+            [(.Fill, .Filled, "Fill rectangle")]
+            [(.Round(true), .Rounded, "Rounded rectangle corners"), (.Round(false), .Sharp, "Square rectangle corners")]
+        ]
+        .Words => [
+            [(.Size(16.0), .Text("S"), "Small"), (.Size(24.0), .Text("M"), "Medium"), (.Size(36.0), .Text("L"), "Large"), (.Size(64.0), .Text("XL"), "Extra Large")]
+            [(.Sketch(false), .Type(false), "Normal"), (.Sketch(true), .Type(true), "Sketch")]
+            [
+                (.Side(.Left), .Icon("align-left"), "Align text left")
+                (.Side(.Center), .Icon("align-center"), "Align text center")
+                (.Side(.Right), .Icon("align-right"), "Align text right")
+            ]
+        ]
+        .Light => [[(.Round(false), .Sharp, "Pointed spotlight corners"), (.Round(true), .Rounded, "Rounded spotlight corners")]]
+        _ => []
+    }
+}
+
+fn Kit.panel(mut k: Kit, kind: Kind) -> Panel needs { ui.Gtk } {
+    let b = floating()
+    k.group = b
+    let _ = b.with(k.button(.Back, "Back", .Back).sized(28, 28))
+    let p = Panel { kind, box: b }
+    let (color_hint, width_hint) = kind.hints()
+    if !color_hint.is_empty() {
+        let c = ui.Gtk.color_button().hint(color_hint).at(.Fill, .Center).sized(30, 28)
+        k.desk.on(c, c"color-set", .Tint(kind))
+        p.color = .Some(c)
+        let _ = b.with(c)
+    }
+    if !width_hint.is_empty() {
+        let (low, high) = kind.widths()
+        let step = if kind == .Eraser { 2.0 } else if kind == .Marker || kind == .Light { 1.0 } else { 0.5 }
+        let s = k.slider(low, high, step, .Width(kind)).hint(width_hint).sized(if kind == .Eraser { 140 } else { 120 }, -1)
+        if kind == .Eraser {
+            ui.Gtk.scale_shows(s, true)
+            ui.Gtk.scale_digits(s, 0)
+            ui.Gtk.scale_side(s, 1)
+        }
+        p.width = .Some(s)
+        let _ = b.with(s)
+    }
+    if kind.faintest() is .Some(least) {
+        let s = k.slider(least, 1.0, 0.05, .Faint(kind)).hint(if kind == .Pen { "Pen opacity" } else { "Highlight opacity" }).sized(90, -1)
+        p.faint = .Some(s)
+        let _ = b.with(s)
+    }
+    let apart = p.width is .Some(_)
+    for group in kind.groups() {
+        if apart { let _ = b.with(ui.Gtk.separator(1)) }
+        apart = true
+        let row = ui.row(0).class("linked")
+        for (choice, face, hint) in group {
+            let t = k.toggle(k.face(face), hint, .Choose(kind, choice)).sized(28, 28)
+            p.choices.push((choice, t))
+            let _ = row.with(t)
+        }
+        let _ = b.with(row)
+    }
+    p
+}
+
+priv fn Kit.slider(mut k: Kit, low: f64, high: f64, step: f64, move act: Act) -> ui.Obj needs { ui.Gtk } {
+    let s = ui.Gtk.scale_new(0, low, high, step).at(.Fill, .Center)
+    ui.Gtk.scale_shows(s, false)
+    k.desk.on(s, c"value-changed", move act)
+    s
+}
+
+/// What the swatch shows until the pointer has been over the image.
+const UNSEEN: Color = Color { r: 0.165, g: 0.290, b: 0.400, a: 1.0 }
+
+/// Makes the bar say what is true now.
+fn App.sync_bar(mut a: App) needs { ui.Gtk } {
+    let undo = if a.page.last() is .Some(what) { "Undo $what (Ctrl+Z)" } else { "Undo (Ctrl+Z)" }
+    let redo = if a.page.ahead() is .Some(what) { "Redo $what (Ctrl+Shift+Z)" } else { "Redo (Ctrl+Shift+Z)" }
+    if undo != a.shown.undo {
+        a.bar.undo.hint(undo).enable(a.can(.Undo))
+        a.shown.undo = undo
+    }
+    if redo != a.shown.redo {
+        a.bar.redo.hint(redo).enable(a.can(.Redo))
+        a.shown.redo = redo
+    }
+    for (tool, button) in a.bar.tools { ui.Gtk.press(button, tool == a.tool) }
+    let c = a.under ?? UNSEEN
+    if a.shown.color != .Some(c) {
+        a.shown.color = .Some(c)
+        ui.Gtk.label_text(a.bar.hex, ui.z(c.hex()))
+        let ink = a.bar.swatch.ink()
+        ui.draw(a.bar.swatch, 16, 16) { p =>
+            p.round(0.0, 0.0, 16.0, 16.0, 4.0)
+            color(p, c)
+            ui.Gtk.fill_keep(p)
+            p.rgba(ink.r.to_f64(), ink.g.to_f64(), ink.b.to_f64(), 0.55)
+            p.stroke(1.0)
+        }
+    }
+    let image = a.page.whole()
+    if a.shown.size != image {
+        a.shown.size = image
+        ui.Gtk.label_text(a.bar.size, ui.z("${image.w.to_u64()}w×${image.h.to_u64()}h"))
+    }
+    let percent = (a.view.zoom * 100.0).round().to_u64()
+    if a.shown.percent != percent {
+        a.shown.percent = percent
+        ui.Gtk.label_text(a.bar.zoom, ui.z("Zoom $percent%"))
+    }
+}
+
+/// Shows the panel of what is being styled, or else the actions for what is
+/// picked.
+fn App.sync_panels(mut a: App) needs { ui.Gtk } {
+    for p in a.panels {
+        let on = a.page.panel == .Some(p.kind)
+        p.box.show(on)
+        if on {
+            let s = a.page.style(p.kind)
+            if a.shown.style != .Some((p.kind, s)) {
+                a.shown.style = .Some((p.kind, s))
+                p.sync(s)
+            }
+        }
+    }
+    let n = a.page.count()
+    let area = a.page.area is .Some(_)
+    let some = false
+    for (what, button) in a.actions {
+        let on = a.can(what)
+        some = some || on
+        button.show(on)
+    }
+    a.actions_box.show(some && (area || (a.tool == .Select && a.page.panel is .None)))
+    if a.shown.many != (n > 1) || a.shown.area != area {
+        a.shown.many = n > 1
+        a.shown.area = area
+        let marks = if n > 1 { "annotations" } else { "annotation" }
+        for (what, button) in a.actions {
+            match what {
+                .Duplicate => { let _ = button.hint("Duplicate selected $marks (Ctrl+D)") }
+                .Delete => { let _ = button.hint("Delete selected $marks (Delete)") }
+                .CropTo => { let _ = button.hint(if area { "Crop to selected region" } else { "Crop to selected annotation" }) }
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn Panel.sync(p: Panel, s: Style) needs { ui.Gtk } {
+    if p.color is .Some(b) { ui.Gtk.color_set(b, [ui.Tint { r: s.color.r.to_f32(), g: s.color.g.to_f32(), b: s.color.b.to_f32(), a: s.color.a.to_f32() }]) }
+    if p.width is .Some(b) { ui.Gtk.range_set(b, s.width) }
+    if p.faint is .Some(b) { ui.Gtk.range_set(b, s.color.a) }
+    for (choice, button) in p.choices { ui.Gtk.press(button, choice.on(s)) }
+}
+
+priv fn mentions(text: str, word: str) -> bool {
+    for i in 0..text.len() { if i + word.len() <= text.len() && std.bytes.eq_ignore_ascii_case(std.bytes.of_str(text), i, i + word.len(), word) { return true } }
+    false
+}
+
+/// Whether the desktop is dark. Many themes only say so in their name.
+fn is_dark() -> bool needs { ui.Gtk, std.Unsafe } {
+    let settings = ui.Gtk.settings()
+    let theme = settings.string("gtk-theme-name")
+    for word in ["light", "latte"] { if mentions(theme, word) { return false } }
+    for word in ["-dark", "mocha", "macchiato", "frappe", "nord"] { if mentions(theme, word) { return true } }
+    settings.number("gtk-application-prefer-dark-theme") != 0
+}
+
+const CSS: str = "
+headerbar.shaula-preview-toolbar { background: alpha(@theme_bg_color, 0.98); color: @theme_fg_color; border-bottom: 1px solid @borders; box-shadow: 0 1px 0 alpha(@theme_fg_color, 0.06); }
+headerbar.shaula-preview-toolbar button.flat, popover.shaula-preview-popover button.flat { color: @theme_fg_color; border: 1px solid transparent; border-radius: 7px; background: transparent; }
+headerbar.shaula-preview-toolbar button.flat:hover, popover.shaula-preview-popover button.flat:hover { background: alpha(@theme_fg_color, 0.08); border-color: alpha(@theme_fg_color, 0.12); }
+headerbar.shaula-preview-toolbar button.flat:checked, headerbar.shaula-preview-toolbar button.flat:active, popover.shaula-preview-popover button.flat:active { background: alpha(@theme_fg_color, 0.14); border-color: alpha(@theme_fg_color, 0.20); }
+headerbar.shaula-preview-toolbar button.flat:disabled { opacity: 0.42; }
+headerbar.shaula-preview-toolbar button.suggested-action { border-radius: 7px; }
+.shaula-badged { min-width: 28px; min-height: 24px; margin: -1px -3px; }
+.shaula-shortcut-badge { min-width: 0; min-height: 0; padding: 0; margin: 0; border: none; background: transparent; color: @theme_fg_color; font-size: 9px; font-weight: 400; }
+.shaula-figures { font-family: monospace; }
+.shaula-small { font-size: 0.8333em; }
+.shaula-type-plain { font-family: Geist, Inter, Sans; font-weight: 700; font-size: 15pt; }
+.shaula-type-sketch { font-family: Excalifont, Virgil, 'Comic Shanns', Sans; font-weight: 400; font-size: 15pt; }
+popover.shaula-preview-popover contents { background: alpha(@theme_bg_color, 0.98); color: @theme_fg_color; border: 1px solid @borders; border-radius: 8px; }
+.shaula-properties-panel { background: alpha(@theme_bg_color, 0.94); border: 1px solid @borders; border-radius: 8px; padding: 6px; color: @theme_fg_color; }
+.shaula-properties-panel button { min-width: 28px; min-height: 28px; padding: 2px; color: @theme_fg_color; border: 1px solid transparent; border-radius: 7px; background: transparent; }
+.shaula-properties-panel button:hover { background: alpha(@theme_fg_color, 0.08); border-color: alpha(@theme_fg_color, 0.12); }
+.shaula-properties-panel button:checked, .shaula-properties-panel button:active { background: alpha(@theme_fg_color, 0.14); border-color: alpha(@theme_fg_color, 0.20); }
+.shaula-properties-panel .linked > button:not(:first-child) { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-color: transparent; }
+.shaula-properties-panel .linked > button:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right-color: transparent; }
+.shaula-properties-panel separator { margin: 4px 2px; background: alpha(@theme_fg_color, 0.1); }
+.shaula-properties-panel colorbutton { min-width: 30px; min-height: 28px; padding: 0; }
+.shaula-properties-panel scale trough { min-height: 4px; }
+"

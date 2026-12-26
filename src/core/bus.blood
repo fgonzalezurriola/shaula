@@ -1,0 +1,518 @@
+namespace shaula
+
+/// A D-Bus value. Only the types that the services Shaula talks to use.
+pub enum Val {
+    Byte(u8)
+    Bool(bool)
+    I32(i32)
+    U32(u32)
+    I64(i64)
+    U64(u64)
+    F64(f64)
+    Str(str)
+    Path(str)
+    Sig(str)
+    /// The items with the signature of one, since a list may be empty.
+    List(str, Vec<Val>)
+    Tuple(Vec<Val>)
+    /// One entry of a dictionary, always inside a `List`.
+    Entry(Vec<Val>)
+    /// Holds exactly one value.
+    Variant(Vec<Val>)
+}
+
+pub fn variant(v: Val) -> Val { .Variant([v.clone()]) }
+
+/// The `a{sv}` most portal calls end with.
+pub fn dict(items: Vec<(str, Val)>) -> Val {
+    .List("{sv}", [Val.Entry([Val.Str(i.0.clone()), variant(i.1)]) for i in items])
+}
+
+pub fn strings(items: Vec<str>) -> Val { .List("s", [Val.Str(i.clone()) for i in items]) }
+
+pub fn Val.text(v: Val) -> Option<str> {
+    match v {
+        .Str(s) => .Some(s.clone())
+        .Path(s) => .Some(s.clone())
+        .Variant(inner) => inner[0].text()
+        _ => .None
+    }
+}
+
+pub fn Val.count(v: Val) -> Option<u32> {
+    match v {
+        .U32(n) => .Some(n)
+        .Variant(inner) => inner[0].count()
+        _ => .None
+    }
+}
+
+pub fn Val.yes(v: Val) -> Option<bool> {
+    match v {
+        .Bool(b) => .Some(b)
+        .Variant(inner) => inner[0].yes()
+        _ => .None
+    }
+}
+
+/// The members of a list or a tuple, looking through a variant.
+pub fn Val.items(v: Val) -> Vec<Val> {
+    match v {
+        .List(_, items) => items.clone()
+        .Tuple(items) => items.clone()
+        .Entry(items) => items.clone()
+        .Variant(inner) => inner[0].items()
+        _ => []
+    }
+}
+
+/// The value under `key` in a dictionary of names.
+pub fn Val.under(v: Val, key: str) -> Option<Val> {
+    for e in v.items() {
+        let kv = e.items()
+        if kv.len() == 2 && kv[0].text() == .Some(key.clone()) { return .Some(kv[1].clone()) }
+    }
+    .None
+}
+
+priv fn Val.sig(v: Val) -> str {
+    match v {
+        .Byte(_) => "y"
+        .Bool(_) => "b"
+        .I32(_) => "i"
+        .U32(_) => "u"
+        .I64(_) => "x"
+        .U64(_) => "t"
+        .F64(_) => "d"
+        .Str(_) => "s"
+        .Path(_) => "o"
+        .Sig(_) => "g"
+        .List(item, _) => "a$item"
+        .Tuple(items) => "(${signature(items)})"
+        .Entry(items) => "{${signature(items)}}"
+        .Variant(_) => "v"
+    }
+}
+
+priv fn signature(items: Vec<Val>) -> str {
+    let s = ""
+    for i in items { s.push(i.sig()) }
+    s
+}
+
+priv fn pad(mut b: std.bytes.Bytes, to: u64) { while b.len() % to != 0 { b.push_byte(0) } }
+
+priv fn alignment(sig: str) -> u64 {
+    match sig.byte(0) {
+        'y' => 1
+        'g' => 1
+        'v' => 1
+        'x' => 8
+        't' => 8
+        'd' => 8
+        '(' => 8
+        '{' => 8
+        _ => 4
+    }
+}
+
+priv fn put_text(mut b: std.bytes.Bytes, s: str) {
+    pad(mut b, 4)
+    b.push_u32_le(s.len().to_u32())
+    b.push_str(s)
+    b.push_byte(0)
+}
+
+priv fn put_sig(mut b: std.bytes.Bytes, s: str) {
+    b.push_byte(s.len().to_u8())
+    b.push_str(s)
+    b.push_byte(0)
+}
+
+/// Alignment counts from the start of the message, so `b` must start at a
+/// multiple of 8 of it.
+priv fn Val.put(v: Val, mut b: std.bytes.Bytes) {
+    match v {
+        .Byte(n) => b.push_byte(n)
+        .Bool(on) => { pad(mut b, 4); b.push_u32_le(if on { 1 } else { 0 }) }
+        .I32(n) => { pad(mut b, 4); b.push_u32_le(n.to_u32()) }
+        .U32(n) => { pad(mut b, 4); b.push_u32_le(n) }
+        .I64(n) => { pad(mut b, 8); b.push_u64_le(n.to_u64()) }
+        .U64(n) => { pad(mut b, 8); b.push_u64_le(n) }
+        .F64(n) => { pad(mut b, 8); b.push_u64_le(n.to_bits()) }
+        .Str(s) => put_text(mut b, s)
+        .Path(s) => put_text(mut b, s)
+        .Sig(s) => put_sig(mut b, s)
+        .List(item, items) => {
+            pad(mut b, 4)
+            let at = b.len()
+            b.push_u32_le(0)
+            pad(mut b, alignment(item))
+            let from = b.len()
+            for i in items { i.put(mut b) }
+            b.put_u32_le(at, (b.len() - from).to_u32())
+        }
+        .Tuple(items) => { pad(mut b, 8); for i in items { i.put(mut b) } }
+        .Entry(items) => { pad(mut b, 8); for i in items { i.put(mut b) } }
+        .Variant(inner) => {
+            put_sig(mut b, inner[0].sig())
+            inner[0].put(mut b)
+        }
+    }
+}
+
+/// Reads values by their signature. Anything that does not fit in the message
+/// is `Lost`: the peer decides these bytes, so every length is checked.
+priv struct Reader { bytes: Vec<u8>, at: u64 }
+
+priv fn bad() -> Lost { Lost { why: "malformed D-Bus message" } }
+
+priv fn Reader.align(mut r: Reader, to: u64) { r.at = (r.at + to - 1) / to * to }
+
+priv fn Reader.take(mut r: Reader, n: u64) -> u64 fails { Lost } {
+    if n > r.bytes.len() || r.at > r.bytes.len() - n { fail bad() }
+    r.at += n
+    r.at - n
+}
+
+priv fn Reader.u32(mut r: Reader) -> u32 fails { Lost } {
+    r.align(4)
+    let at = r.take(4)?
+    std.bytes.load_u32_le(r.bytes.view_of(), at)
+}
+
+priv fn Reader.u64(mut r: Reader) -> u64 fails { Lost } {
+    r.align(8)
+    let at = r.take(8)?
+    std.bytes.load_u64_le(r.bytes.view_of(), at)
+}
+
+priv fn Reader.text(mut r: Reader, n: u64) -> str fails { Lost } {
+    let at = r.take(n + 1)?
+    std.bytes.to_str(r.bytes.view_of()[at..at + n]) ?? { fail bad() }
+}
+
+priv fn Reader.byte(mut r: Reader) -> u8 fails { Lost } {
+    let at = r.take(1)?
+    r.bytes[at]
+}
+
+/// How many bytes of `sig` from `at` are one complete type.
+priv fn one_type(sig: str, at: u64) -> u64 fails { Lost } {
+    if at >= sig.len() { fail bad() }
+    let c = sig.byte(at)
+    if c == 'a' { return 1 + one_type(sig, at + 1)? }
+    if c != '(' && c != '{' { return 1 }
+    let depth: u64 = 0
+    for i in at..sig.len() {
+        let b = sig.byte(i)
+        if b == '(' || b == '{' { depth += 1 }
+        if b == ')' || b == '}' { depth -= 1 }
+        if depth == 0 { return i + 1 - at }
+    }
+    fail bad()
+}
+
+priv fn Reader.values(mut r: Reader, sig: str, depth: u64) -> Vec<Val> fails { Lost } {
+    let out: Vec<Val> = []
+    let at: u64 = 0
+    while at < sig.len() {
+        let n = one_type(sig, at)?
+        out.push(r.value(sig[at..at + n].clone(), depth)?)
+        at += n
+    }
+    out
+}
+
+priv fn Reader.value(mut r: Reader, sig: str, depth: u64) -> Val fails { Lost } {
+    if depth > 32 || sig.is_empty() { fail bad() }
+    match sig.byte(0) {
+        'y' => .Byte(r.byte()?)
+        'b' => .Bool(r.u32()? != 0)
+        'i' => .I32(r.u32()?.to_i32())
+        'u' => .U32(r.u32()?)
+        'x' => .I64(r.u64()?.to_i64())
+        't' => .U64(r.u64()?)
+        'd' => .F64(std.f64.from_bits(r.u64()?))
+        's' => { let n = r.u32()?.to_u64(); .Str(r.text(n)?) }
+        'o' => { let n = r.u32()?.to_u64(); .Path(r.text(n)?) }
+        'g' => { let n = r.byte()?.to_u64(); .Sig(r.text(n)?) }
+        'v' => {
+            let n = r.byte()?.to_u64()
+            let inner = r.text(n)?
+            .Variant([r.value(inner, depth + 1)?])
+        }
+        'a' => {
+            let item = sig[1..].clone()
+            let size = r.u32()?.to_u64()
+            r.align(alignment(item))
+            if size > r.bytes.len() || r.at > r.bytes.len() - size { fail bad() }
+            let end = r.at + size
+            let items: Vec<Val> = []
+            while r.at < end { items.push(r.value(item, depth + 1)?) }
+            .List(item, items)
+        }
+        '(' => { r.align(8); .Tuple(r.values(sig[1..sig.len() - 1].clone(), depth + 1)?) }
+        '{' => { r.align(8); .Entry(r.values(sig[1..sig.len() - 1].clone(), depth + 1)?) }
+        _ => fail bad()
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Call, Reply, Error, Signal }
+
+pub struct Message {
+    pub kind: Kind
+    pub serial: u32 = 0
+    pub answers: u32 = 0
+    pub path: str = ""
+    pub interface: str = ""
+    pub member: str = ""
+    pub error: str = ""
+    pub sender: str = ""
+    pub to: str = ""
+    pub body: Vec<Val> = []
+}
+
+/// A connection to the session bus.
+pub struct Bus {
+    priv wire: Wire
+    priv serial: u32
+    /// The unique name the bus gave this connection.
+    pub name: str
+    /// Signals and calls that arrived while waiting for an answer.
+    priv queue: Vec<Message>
+}
+
+/// Why a call has no answer: `name` is the D-Bus error, or empty when the
+/// connection itself failed.
+pub struct BusError { pub name: str, pub message: str }
+
+priv fn lost(l: Lost) -> BusError { BusError { name: "", message: l.why.clone() } }
+
+/// The socket paths in DBUS_SESSION_BUS_ADDRESS, or the systemd default.
+priv fn bus_paths() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let given = std.sys.Env.var_non_empty("DBUS_SESSION_BUS_ADDRESS") ?? ""
+    for address in given.split(";") {
+        if !address.starts_with("unix:") { continue }
+        for part in address[5..].clone().split(",") {
+            if part.starts_with("path=") { out.push(percent_decoded(part[5..].clone())) }
+            if part.starts_with("abstract=") { out.push("\0${percent_decoded(part[9..].clone())}") }
+        }
+    }
+    if out.is_empty() && std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") is .Some(dir) { out.push(std.path.join(dir, "bus")) }
+    out
+}
+
+/// `%41` as `A`. Also used for file URIs.
+pub fn percent_decoded(s: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let code = if s.byte(i) == '%' && i + 2 < s.len() { std.num.parse_u64_radix(s[i + 1..i + 3], 16) ?? 256 } else { 256 }
+        if code < 256 {
+            out.push(code.to_u8())
+            i += 3
+        } else {
+            out.push(s.byte(i))
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn Bus.open(limit_ns: u64) -> Bus needs { Sys } fails { BusError } {
+    for path in bus_paths() {
+        let .Ok(wire) = (try Wire.open(path, limit_ns)) else { continue }
+        match (try hello(mut wire)) {
+            .Ok(_) => ()
+            .Err(e) => {
+                wire.close()
+                fail lost(e)
+            }
+        }
+        let bus = Bus { wire: move wire, serial: 0, name: "", queue: [] }
+        match (try bus.call(BUS, "/org/freedesktop/DBus", BUS, "Hello", [], limit_ns)) {
+            .Ok(m) => {
+                if m.body.len() > 0 { bus.name = m.body[0].text() ?? "" }
+                return move bus
+            }
+            .Err(e) => {
+                bus.close()
+                fail e
+            }
+        }
+    }
+    fail BusError { name: "", message: "The session bus is unavailable." }
+}
+
+pub const BUS: str = "org.freedesktop.DBus"
+
+/// The bus trusts the user id the kernel reports for the socket.
+priv fn hello(mut w: Wire) needs { Sys } fails { Lost } {
+    let id = std.bytes.Bytes.new()
+    let me = uid()
+    for i in 0..me.len() { id.push_hex(me.byte(i).to_u64(), 2, .Lower) }
+    w.send("\0AUTH EXTERNAL ${id.to_str() ?? ""}\r\n")?
+    while std.bytes.rfind_byte(w.got.view_of(), '\n') is .None {
+        if !w.wait()? { fail Lost { why: "timed out" } }
+    }
+    if !std.bytes.starts_with(w.got.view_of(), "OK") { fail Lost { why: "the session bus refused the connection" } }
+    w.got.clear()
+    w.send("BEGIN\r\n")?
+}
+
+pub fn Bus.close(move b: Bus) needs { Sys } {
+    let Bus { wire, .. } = move b
+    wire.close()
+}
+
+/// Sends `m` and returns its serial.
+pub fn Bus.send(mut b: Bus, m: Message) -> u32 needs { Sys } fails { BusError } {
+    b.serial += 1
+    let body = std.bytes.Bytes.new()
+    for v in m.body { v.put(mut body) }
+    let head = std.bytes.Bytes.new()
+    head.push_byte('l')
+    head.push_byte(match m.kind {
+        .Call => 1
+        .Reply => 2
+        .Error => 3
+        .Signal => 4
+    })
+    head.push_byte(0)
+    head.push_byte(1)
+    head.push_u32_le(body.len().to_u32())
+    head.push_u32_le(b.serial)
+    let fields: Vec<Val> = []
+    if !m.path.is_empty() { fields.push(field(1, .Path(m.path.clone()))) }
+    if !m.interface.is_empty() { fields.push(field(2, .Str(m.interface.clone()))) }
+    if !m.member.is_empty() { fields.push(field(3, .Str(m.member.clone()))) }
+    if !m.error.is_empty() { fields.push(field(4, .Str(m.error.clone()))) }
+    if m.answers != 0 { fields.push(field(5, .U32(m.answers))) }
+    if !m.to.is_empty() { fields.push(field(6, .Str(m.to.clone()))) }
+    if !m.body.is_empty() { fields.push(field(8, .Sig(signature(m.body)))) }
+    Val.List("(yv)", fields).put(mut head)
+    pad(mut head, 8)
+    head.push_bytes(body.view_of())
+    try { b.wire.send(head.view_of())? } catch { Lost { why } => fail lost(Lost { why }) }
+    b.serial
+}
+
+priv fn field(code: u8, v: Val) -> Val { .Tuple([Val.Byte(code), variant(v)]) }
+
+/// The next message, or `.None` when `limit_ns` passes without one.
+pub fn Bus.next(mut b: Bus, limit_ns: u64) -> Option<Message> needs { Sys } fails { BusError } {
+    if (try b.queue.remove(0)) is .Ok(m) { return .Some(m) }
+    b.wire.within(limit_ns)
+    try { b.receive()? } catch { Lost { why } => fail lost(Lost { why }) }
+}
+
+priv fn Bus.receive(mut b: Bus) -> Option<Message> needs { Sys } fails { Lost } {
+    while b.wire.got.len() < 16 {
+        if !b.wire.wait()? { return .None }
+    }
+    let head = b.wire.got.view_of()
+    if head[0] != 'l' { fail bad() }
+    let kind_code = head[1]
+    let body_size = std.bytes.load_u32_le(head, 4).to_u64()
+    let serial = std.bytes.load_u32_le(head, 8)
+    let fields_size = std.bytes.load_u32_le(head, 12).to_u64()
+    if body_size > 1 << 26 || fields_size > 1 << 20 { fail bad() }
+    let start = (16 + fields_size + 7) / 8 * 8
+    b.wire.need(start + body_size)?
+    let r = Reader { bytes: b.wire.got.view_range(0, start).to_vec(), at: 12 }
+    let body = Reader { bytes: b.wire.got.view_range(start, start + body_size).to_vec(), at: 0 }
+    b.wire.got.consume(start + body_size)
+    let m = Message {
+        kind: match kind_code {
+            1 => .Call
+            2 => .Reply
+            3 => .Error
+            _ => .Signal
+        }
+        serial
+    }
+    let sig = ""
+    for f in r.value("a(yv)", 0)?.items() {
+        let kv = f.items()
+        let .Byte(code) = kv[0] else { continue }
+        let .Variant(inner) = kv[1] else { continue }
+        match code {
+            1 => { m.path = inner[0].text() ?? "" }
+            2 => { m.interface = inner[0].text() ?? "" }
+            3 => { m.member = inner[0].text() ?? "" }
+            4 => { m.error = inner[0].text() ?? "" }
+            5 => { m.answers = inner[0].count() ?? 0 }
+            6 => { m.to = inner[0].text() ?? "" }
+            7 => { m.sender = inner[0].text() ?? "" }
+            8 => { if inner[0] is .Sig(s) { sig = s.clone() } }
+            _ => ()
+        }
+    }
+    m.body = body.values(sig, 0)?
+    .Some(m)
+}
+
+/// Calls a method and waits for its answer. What arrives meanwhile is kept
+/// for `next`.
+pub fn Bus.call(mut b: Bus, to: str, path: str, interface: str, member: str, body: Vec<Val>, limit_ns: u64) -> Message needs { Sys } fails { BusError } {
+    let serial = b.send(Message {
+        kind: .Call, to: to.clone(), path: path.clone(), interface: interface.clone(), member: member.clone(), body: body.clone()
+    })?
+    b.wire.within(limit_ns)
+    loop {
+        let got = try { b.receive()? } catch { Lost { why } => fail lost(Lost { why }) }
+        let .Some(m) = got else { fail BusError { name: "org.freedesktop.DBus.Error.NoReply", message: "$member timed out" } }
+        if m.answers == serial && m.kind is .Reply { return m }
+        if m.answers == serial && m.kind is .Error {
+            let message = if m.body.is_empty() { m.error.clone() } else { m.body[0].text() ?? m.error.clone() }
+            fail BusError { name: m.error.clone(), message }
+        }
+        b.queue.push(m)
+    }
+}
+
+/// Asks to receive the signals that match `rule`.
+pub fn Bus.watch(mut b: Bus, rule: str) needs { Sys } fails { BusError } {
+    let _ = b.call(BUS, "/org/freedesktop/DBus", BUS, "AddMatch", [.Str(rule.clone())], 3_000_000_000)?
+}
+
+pub fn Bus.property(mut b: Bus, to: str, path: str, interface: str, name: str, limit_ns: u64) -> Val needs { Sys } fails { BusError } {
+    let m = b.call(to, path, "org.freedesktop.DBus.Properties", "Get", [.Str(interface.clone()), .Str(name.clone())], limit_ns)?
+    if m.body.is_empty() { fail BusError { name: "", message: "malformed D-Bus message" } }
+    m.body[0].clone()
+}
+
+pub fn Bus.answer(mut b: Bus, call: Message, body: Vec<Val>) needs { Sys } fails { BusError } {
+    let _ = b.send(Message { kind: .Reply, answers: call.serial, to: call.sender.clone(), body: body.clone() })?
+}
+
+pub fn Bus.refuse(mut b: Bus, call: Message, name: str, message: str) needs { Sys } fails { BusError } {
+    let _ = b.send(Message { kind: .Error, answers: call.serial, to: call.sender.clone(), error: name.clone(), body: [.Str(message.clone())] })?
+}
+
+test "values survive the wire format" {
+    let v = Val.Tuple([
+        .Byte(7), .Str("héllo"), .List("t", []), .U64(9)
+        dict([("a", .Bool(true)), ("b", strings(["x", "y"]))])
+        .Variant([.Tuple([.I32(-5), .F64(1.5)])])
+    ])
+    let b = std.bytes.Bytes.new()
+    v.put(mut b)
+    let r = Reader { bytes: b.view_of().to_vec(), at: 0 }
+    let back = r.value(v.sig(), 0)?
+    assert v.sig() == "(ysatta{sv}v)"
+    let again = std.bytes.Bytes.new()
+    back.put(mut again)
+    assert std.bytes.eq(again.view_of(), b.view_of())
+    assert back.items()[4].under("a") is .Some(x) && x.yes() == .Some(true)
+}
+
+test "a length that lies is refused" {
+    let r = Reader { bytes: [255, 255, 255, 127, 0, 0, 0, 0], at: 0 }
+    assert (try r.value("as", 0)) is .Err(_)
+}
+
+test "file URIs" { assert percent_decoded("/a%20b%2f%zz") == "/a b/%zz" }

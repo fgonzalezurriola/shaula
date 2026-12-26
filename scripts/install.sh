@@ -247,6 +247,17 @@ install_payload() {
   done < "$manifest"
   status installed "Preview runtime icons"
   install_file "$manifest" "$INSTALLED_MANIFEST" 0644
+  remove_retired
+}
+
+# Helpers of earlier releases that no manifest lists any more.
+remove_retired() {
+  for binary in shaula-clipboard-provider shaula-crop-image; do
+    retired="${XDG_BIN_HOME}/${binary}"
+    if [ -e "$retired" ] || [ -L "$retired" ]; then
+      remove_path "$retired"
+    fi
+  done
 }
 
 refresh_desktop_caches() {
@@ -340,19 +351,14 @@ uninstall_payload() {
     done < "$INSTALLED_MANIFEST"
   else
     for binary in shaula shaula-overlay shaula-preview shaula-settings \
-      shaula-launcher shaula-shortcut-provider shaula-crop-image \
-      shaula-portal-screenshot; do
+      shaula-launcher shaula-shortcut-provider shaula-portal-screenshot; do
       remove_path "${XDG_BIN_HOME}/${binary}"
     done
     remove_path "${XDG_DATA_HOME}/applications/shaula.desktop"
     remove_path "${XDG_DATA_HOME}/shaula/integrations/noctalia/shaula"
     remove_path "${XDG_DATA_HOME}/shaula/integrations/noctalia-v5/shaula"
   fi
-  # Releases up to v0.1.10 shipped this helper; newer manifests do not list it.
-  retired_provider="${XDG_BIN_HOME}/shaula-clipboard-provider"
-  if [ -e "$retired_provider" ] || [ -L "$retired_provider" ]; then
-    remove_path "$retired_provider"
-  fi
+  remove_retired
   remove_path "$INSTALLED_MANIFEST"
   refresh_desktop_caches
   status unchanged "kept ${SHAULA_CONFIG_DIR}/config.toml"

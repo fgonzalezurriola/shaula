@@ -195,19 +195,19 @@ the Shaula menu and desktop actions without global shortcuts.
 
 Requirements:
 
+- [Blood](https://github.com/anomalyco/blood) 0.0.22, on `PATH` or in
+  `~/.blood/bin`. On x86-64 it needs a processor with AVX2; the Shaula release
+  it builds does not. `scripts/install-blood.sh PREFIX` unpacks it.
+- Clang 16 or newer and lld
 - Meson and Ninja
-- A C11 compiler
-- `jq`
-- GTK4, gtk4-layer-shell, GDK Pixbuf, Cairo, Pango, and JSON-GLib development
-  packages
-- Wayland development packages and `wayland-protocols`
+- `jq` and `rsvg-convert`
+- GTK 4.12 or newer and gtk4-layer-shell development packages
 
 Build and test:
 
 ```bash
-meson setup build --prefix=/usr
-meson compile -C build
 ./dev check
+./dev release
 ```
 
 Useful development commands:

@@ -1,0 +1,242 @@
+namespace shaula.preview
+
+/// Draws the document as it is exported: the image, its lights and its marks.
+/// Whatever only helps to edit is `App.paint`'s.
+fn Page.draw(g: Page, p: ui.Pen) needs { ui.Gtk } {
+    g.draw_image(p)
+    draw_lights(p, g.sheet.lights, g.whole())
+    for m in g.sheet.marks { m.draw(p, g.album, 1.0) }
+}
+
+fn Page.draw_image(g: Page, p: ui.Pen) needs { ui.Gtk } { if g.album.image(g.sheet.photo) is .Some((image, _, _)) { p.image(image) } }
+
+/// Prepares the scaled copy. Enlarging is cheap and a fractional screen scale
+/// would blur a copy, so those draw straight from the screenshot.
+priv fn App.scale_image(mut a: App) -> f64 needs { ui.Gtk } {
+    let surface = ui.Gtk.surface(a.window)
+    let grain = if surface.at == 0 { 1.0 } else { ui.Gtk.surface_scale(surface) }
+    let zoom = a.view.zoom * grain
+    let (dx, dy) = (a.view.x * grain - std.f64.floor(a.view.x * grain), a.view.y * grain - std.f64.floor(a.view.y * grain))
+    let useful = zoom < 1.0 && grain == std.f64.floor(grain)
+    let photo = a.page.sheet.photo
+    if a.scaled is .Some(s) {
+        if useful && s.photo == photo && s.zoom == zoom && s.dx == dx && s.dy == dy { return grain }
+        ui.Gtk.image_free(s.image)
+        a.scaled = .None
+    }
+    if !useful { return grain }
+    let size = a.page.pixels()
+    let image = ui.Gtk.image(0, std.f64.ceil(size.w.to_f64() * zoom + dx).to_i32(), std.f64.ceil(size.h.to_f64() * zoom + dy).to_i32())
+    let p = ui.Gtk.pen(image)
+    ui.Gtk.translate(p, dx, dy)
+    ui.Gtk.scale(p, zoom, zoom)
+    a.page.draw_image(p)
+    ui.Gtk.pen_free(p)
+    a.scaled = .Some(Scaled { photo, zoom, dx, dy, image })
+    grain
+}
+
+/// Draws the whole canvas: the table, the document on it, and what the tools
+/// show while they work.
+fn App.paint(mut a: App) needs { ui.Gtk } {
+    let grain = a.scale_image()
+    let v = a.view
+    let image = a.page.whole()
+    let shade = if a.dark { 0.35 } else { 0.18 }
+    ui.draw(a.canvas, a.desk.w, a.desk.h) { p =>
+        draw_table(p, a.desk.w, a.desk.h, a.dark)
+        let frame = Area { x: v.x, y: v.y, w: image.w * v.zoom, h: image.h * v.zoom }
+        p.rgba(0.0, 0.0, 0.0, shade)
+        box(p, frame.by(2.0, 4.0))
+        p.fill()
+        if a.scaled is .Some(s) {
+            p.apart() {
+                ui.Gtk.scale(p, 1.0 / grain, 1.0 / grain)
+                ui.Gtk.translate(p, std.f64.floor(v.x * grain), std.f64.floor(v.y * grain))
+                p.image(s.image)
+            }
+        }
+        p.apart() {
+            ui.Gtk.translate(p, v.x, v.y)
+            ui.Gtk.scale(p, v.zoom, v.zoom)
+            if a.scaled is .None { a.page.draw_image(p) }
+            box(p, image)
+            ui.Gtk.clip(p)
+            draw_lights(p, a.page.sheet.lights, image)
+            a.draw_marks(p)
+        }
+        if a.dark { p.rgba(1.0, 1.0, 1.0, 0.14) } else { p.rgba(0.0, 0.0, 0.0, 0.12) }
+        box(p, frame.by(0.5, 0.5))
+        p.stroke(1.0)
+        p.apart() {
+            ui.Gtk.translate(p, v.x, v.y)
+            ui.Gtk.scale(p, v.zoom, v.zoom)
+            box(p, image)
+            ui.Gtk.clip(p)
+            if a.gauge.found is .Some(f) { a.draw_found(p, f) }
+            a.draw_draft(p)
+            a.draw_area(p, image)
+        }
+        a.draw_rubber(p)
+    }
+}
+
+/// The checkered table. Each colour goes down in one piece: there are
+/// thousands of tiles and this runs on every frame.
+priv fn draw_table(p: ui.Pen, w: i32, h: i32, dark: bool) needs { ui.Gtk } {
+    if dark { p.rgba(0.13, 0.13, 0.14, 1.0) } else { p.rgba(0.87, 0.87, 0.88, 1.0) }
+    ui.Gtk.paint(p)
+    if dark { p.rgba(0.16, 0.16, 0.17, 1.0) } else { p.rgba(0.90, 0.90, 0.91, 1.0) }
+    for y in 0..(h + 17) / 18 { for x in 0..(w + 17) / 18 { if (x + y) % 2 == 0 { p.rect((x * 18).to_f64(), (y * 18).to_f64(), 18.0, 18.0) } } }
+    p.fill()
+}
+
+/// The marks, those the eraser touched dimmed, and what shows the choice.
+priv fn App.draw_marks(a: App, p: ui.Pen) needs { ui.Gtk } {
+    let written: Option<u64> = if a.draft is .Some(d) { d.mark } else { .None }
+    let only = a.page.count() == 1
+    for m in a.page.sheet.marks {
+        // Text being edited again is drawn as the draft instead.
+        if written == .Some(m.id) { continue }
+        let doomed = a.rubber.doomed.contains(m.id)
+        m.draw(p, a.page.album, if doomed { 0.35 } else { 1.0 })
+        if m.chosen && only && !doomed { m.draw_chosen(p, 1.0 / std.f64.max(a.view.zoom, 0.01)) }
+    }
+    if !only && chosen_area(a.page.sheet.marks) is .Some(all) { draw_choice(p, all) }
+}
+
+/// What the Measure tool found under the pointer.
+priv fn App.draw_found(a: App, p: ui.Pen, f: Found) needs { ui.Gtk } {
+    let s = a.page.styles.of(.Ruler)
+    let px = 1.0 / a.view.zoom
+    let from = at(f.left.to_f64(), f.top.to_f64())
+    let to = at(f.right.to_f64() + 1.0, f.bottom.to_f64() + 1.0)
+    let (wide, high) = (f.w() > 1, f.h() > 1)
+    color(p, s.color.alpha(0.85))
+    ui.Gtk.line_width(p, s.width * px)
+    if wide && high {
+        box(p, between(from, to))
+        ui.Gtk.stroke(p)
+    } else if wide || high {
+        trace(p, [from, if wide { at(to.x, from.y) } else { at(from.x, to.y) }])
+        ui.Gtk.stroke(p)
+    }
+    feet(p, from, to, 6.0 * px, wide, high)
+    let label = if wide && high { "${f.w()} × ${f.h()} px" } else { "${std.num.max(f.w(), f.h())} px" }
+    ui.Gtk.font(p, ui.z("Sans"), 0, 1)
+    ui.Gtk.font_size(p, 13.0 * px)
+    let e = extents(p, label)
+    let mid = at((from.x + to.x) / 2.0, (from.y + to.y) / 2.0 - 8.0 * px)
+    p.rgba(0.0, 0.1, 0.2, 0.82)
+    p.rect(mid.x - e.w / 2.0 - 5.0 * px, mid.y - e.h - 5.0 * px, e.w + 10.0 * px, e.h + 8.0 * px)
+    p.fill()
+    p.rgba(1.0, 1.0, 1.0, 1.0)
+    ui.Gtk.move_to(p, mid.x - e.w / 2.0, mid.y - 4.0 * px)
+    ui.Gtk.show_text(p, ui.z(label))
+}
+
+/// The mark being drawn or typed, by the code that will draw it for good.
+priv fn App.draw_draft(a: App, p: ui.Pen) needs { ui.Gtk } {
+    if a.job == .Shape || a.job == .Stroke {
+        if a.tool == .Light {
+            let r = between(a.drag.from, a.drag.to)
+            if r.is_empty() { return }
+            color(p, a.page.styles.of(.Light).color.alpha(0.95))
+            box(p, r)
+            p.stroke(2.0)
+        } else if a.shape() is .Some(m) {
+            m.draw(p, a.page.album, 1.0)
+        }
+        return
+    }
+    let .Some(d) = a.draft else { return }
+    let .Some(w) = a.draft_words() else { return }
+    let s = a.page.styles.of(.Words)
+    let (top, high) = w.caret(d.caret)
+    Mark { id: 0, color: s.color, width: 0.0, shape: .Words(w) }.draw(p, a.page.album, 1.0)
+    let px = 1.0 / std.f64.max(a.view.zoom, 0.01)
+    let thick = std.f64.max(1.25 * px, 0.8)
+    let bottom = top.y + std.f64.max(high, s.width * 1.1)
+    p.apart() {
+        ui.Gtk.cap(p, 1)
+        p.rgba(0.0, 0.0, 0.0, 0.55)
+        p.line(top.x, top.y, top.x, bottom)
+        p.stroke(thick + 2.0 * px)
+        color(p, s.color)
+        p.line(top.x, top.y, top.x, bottom)
+        p.stroke(thick)
+    }
+}
+
+/// The part of the image picked, or about to be cropped to.
+priv fn App.draw_area(a: App, p: ui.Pen, image: Area) needs { ui.Gtk } {
+    if a.job == .Crop {
+        let r = between(a.drag.from, a.drag.to)
+        shade_around(p, image, r, Color { r: 0.0, g: 0.0, b: 0.0, a: 0.45 })
+        p.rgba(1.0, 1.0, 1.0, 0.92)
+        box(p, r.by(0.5, 0.5))
+        p.stroke(1.0)
+        return
+    }
+    let .Some(r) = a.page.area else { return }
+    if a.page.panel == .Some(.Light) { return }
+    shade_around(p, image, r, Color { r: 0.04, g: 0.05, b: 0.06, a: 0.16 })
+    p.apart() {
+        p.rgba(0.92, 0.94, 0.96, 0.96)
+        ui.Gtk.dash(p, [6.0, 4.0], 2, 0.0)
+        box(p, r.by(0.5, 0.5))
+        p.stroke(1.5)
+    }
+    p.rgba(0.08, 0.09, 0.10, 0.55)
+    box(p, r)
+    p.stroke(3.0)
+}
+
+priv fn shade_around(p: ui.Pen, image: Area, r: Area, c: Color) needs { ui.Gtk } {
+    p.apart() {
+        ui.Gtk.fill_rule(p, 1)
+        color(p, c)
+        box(p, image)
+        box(p, r)
+        p.fill()
+    }
+}
+
+/// The eraser and the trail that fades behind it.
+priv fn App.draw_rubber(a: App, p: ui.Pen) needs { ui.Gtk } {
+    if a.tool != .Eraser && a.rubber.fading is .None { return }
+    let ink = a.canvas.ink()
+    let c = Color { r: ink.r.to_f64(), g: ink.g.to_f64(), b: ink.b.to_f64(), a: 1.0 }
+    let size = a.page.styles.of(.Eraser).width
+    let now = ui.Gtk.now_us()
+    let left = if a.rubber.fading is .Some(since) { 1.0 - std.f64.clamp((now - since).to_f64() / FADE.to_f64(), 0.0, 1.0) } else { 1.0 }
+    let trail = a.rubber.trail
+    if trail.len() > 1 {
+        p.apart() {
+            ui.Gtk.cap(p, 1)
+            ui.Gtk.join(p, 1)
+            color(p, c.alpha(0.055 * left))
+            trace(p, [t.at for t in trail])
+            p.stroke(size * 0.95)
+            ui.Gtk.cap(p, 0)
+            for i in 1..trail.len() {
+                let Trace { at: to, when } = trail[i]
+                let fresh = (1.0 - std.f64.clamp((now - when).to_f64() / RECENT.to_f64(), 0.0, 1.0)) * left
+                if fresh > 0.02 {
+                    let from = trail[i - 1].at
+                    color(p, c.alpha(0.16 * fresh))
+                    p.line(from.x, from.y, to.x, to.y)
+                    p.stroke(2.0 + size * 0.72 * fresh)
+                }
+            }
+        }
+    }
+    if a.tool == .Eraser && a.pointer is .Some(s) {
+        color(p, c.alpha(0.88))
+        ui.Gtk.arc(p, s.x, s.y, size, 0.0, 2.0 * PI)
+        p.stroke(1.5)
+        color(p, c.alpha(0.10))
+        ui.Gtk.arc(p, s.x, s.y, size, 0.0, 2.0 * PI)
+        p.fill()
+    }
+}

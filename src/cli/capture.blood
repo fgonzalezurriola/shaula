@@ -1,0 +1,525 @@
+namespace shaula.cli
+
+/// What `shaula capture` was asked to do, defaults of the configuration included.
+struct Plan {
+    mode: str
+    command: str
+    json: bool = false
+    copy: bool
+    save: bool
+    preview: bool
+    headless: bool = false
+    dry: bool = false
+    cancel: bool = false
+    quiet: bool = false
+    /// The user asked for Preview with a flag, not through the configuration.
+    wants_preview: bool = false
+    output: Option<str> = .None
+    output_name: Option<str> = .None
+    geometry: Option<str> = .None
+    aspect: Option<str> = .None
+    frozen: bool
+}
+
+fn Plan.area(p: Plan) -> bool { p.mode == "area" || p.mode == "quick" }
+fn Plan.fullscreen(p: Plan) -> bool { p.mode == "fullscreen" || p.mode == "focused" }
+fn Plan.previous(p: Plan) -> bool { p.mode == "previous-area" }
+
+/// A region and the still frame it was picked on, when there is one.
+struct Region {
+    at: shaula.Area
+    local: shaula.Area
+    surface_w: u32 = 0
+    surface_h: u32 = 0
+    frame: Option<str> = .None
+}
+
+/// What a finished capture reports.
+struct Shot {
+    path: str
+    w: u32
+    h: u32
+    backend: str
+    at: str
+    ms: u64
+    copied: bool = false
+    warnings: Vec<str> = []
+    /// Something the user asked for did not happen.
+    partial: bool = false
+}
+
+fn after_defaults(c: shaula.Config, mode: str) -> shaula.After {
+    match mode {
+        "quick" => c.for_mode(.Quick)
+        "area" => c.for_mode(.Area)
+        "fullscreen" => c.for_mode(.Fullscreen)
+        "focused" => c.for_mode(.Fullscreen)
+        "all-screens" => c.for_mode(.AllScreens)
+        "all-in-one" => c.for_mode(.AllScreens)
+        _ => shaula.After { skip_preview: true, copy: false, save: false }
+    }
+}
+
+/// Reads the flags, or `.None` for anything the usage does not list.
+fn plan(args: Vec<str>, c: shaula.Config) -> Option<Plan> needs { std.sys.Env } {
+    if args.len() < 2 { return .None }
+    let after = after_defaults(c, args[0])
+    let spot = shaula.var("SHAULA_REGION_CAPTURE_MODE") ?? c.region_mode.clone()
+    let p = Plan {
+        mode: args[0].clone(), command: "capture ${args[0]}", copy: after.copy, save: after.save, preview: !after.skip_preview, frozen: true
+    }
+    let copy: Option<bool> = .None
+    let save: Option<bool> = .None
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i].clone()
+        i += 1
+        match flag {
+            "--json" => { p.json = true; continue }
+            "--copy" => { copy = .Some(true); continue }
+            "--no-copy" => { copy = .Some(false); continue }
+            "--save" => { save = .Some(true); continue }
+            "--no-save" => { save = .Some(false); continue }
+            "--headless" => { p.headless = true; continue }
+            "--no-notify" => { p.quiet = true; continue }
+            "--preview" => { p.preview = true; p.wants_preview = true; continue }
+            "--no-preview" => { p.preview = false; p.wants_preview = false; continue }
+            "--dry-run" => { p.dry = true; continue }
+            "--simulate-cancel" => { p.cancel = true; continue }
+            "--frozen-region" => { spot = "frozen"; continue }
+            _ => ()
+        }
+        if i >= args.len() { return .None }
+        let value = args[i].clone()
+        i += 1
+        match flag {
+            "--region-mode" => { spot = value }
+            "--output" => { p.output = .Some(value) }
+            "--output-name" => { p.output_name = .Some(value) }
+            "--geometry" => { p.geometry = .Some(value) }
+            // Ignored, so `capture window --window-id 3` answers
+            // ERR_CAPTURE_MODE_UNSUPPORTED and not ERR_CLI_USAGE.
+            "--window-id" => ()
+            "--aspect" => { p.aspect = .Some(value) }
+            _ => { return .None }
+        }
+    }
+    if !p.json || (spot != "live" && spot != "frozen") { return .None }
+    p.frozen = spot == "frozen"
+    // Applied after the loop, so the order of the flags never matters. Headless
+    // keeps only what was asked for explicitly, never configured defaults.
+    p.copy = copy ?? (p.copy && !p.headless)
+    p.save = save ?? (p.save && !p.headless)
+    if p.headless { p.preview = false; p.quiet = true }
+    if p.dry { p.preview = false }
+    // With Preview open, its own buttons decide about the durable file.
+    if p.preview && save != .Some(true) { p.save = false }
+    .Some(move p)
+}
+
+/// Reads `X,Y WxH` in full. Plus signs, extra blanks, empty sizes and numbers
+/// over 32 bits are refused before any capture starts.
+fn geometry(text: str) -> Option<shaula.Area> {
+    let halves = text.split(" ")
+    if halves.len() != 2 { return .None }
+    let at = halves[0].split(",")
+    let size = halves[1].split("x")
+    if at.len() != 2 || size.len() != 2 || text.contains("+") { return .None }
+    .Some(shaula.Area {
+        x: shaula.int32(at[0]) ?? { return .None }
+        y: shaula.int32(at[1]) ?? { return .None }
+        w: shaula.size32(size[0]) ?? { return .None }
+        h: shaula.size32(size[1]) ?? { return .None }
+    })
+}
+
+/// The checks that need neither the desktop nor a lock, in contract order.
+fn Plan.check(p: Plan) -> Option<shaula.Area> fails { Stop } {
+    let known = p.area() || p.previous() || p.fullscreen() || p.mode == "all-screens" || p.mode == "all-in-one" || p.mode == "window"
+    if !known { fail usage(p.command, "unsupported capture mode") }
+    if p.output_name is .Some(name) && (!p.fullscreen() || name.is_empty()) {
+        fail bad_flag(p, "--output-name", "--output-name requires fullscreen or focused mode and a non-empty output name")
+    }
+    let given: Option<shaula.Area> = .None
+    if p.geometry is .Some(text) {
+        given = geometry(text)
+        if !p.area() || given is .None { fail bad_flag(p, "--geometry", "--geometry requires area or quick mode and a value like \"X,Y WxH\"") }
+    }
+    if p.headless && p.wants_preview { fail bad_flag(p, "--headless", "--headless cannot be combined with --preview") }
+    if p.headless && p.area() && given is .None && !p.dry {
+        fail bad_flag(p, "--headless", "--headless requires --geometry for area or quick capture")
+    }
+    given
+}
+
+fn bad_flag(p: Plan, flag: str, message: str) -> Stop {
+    stop_with(p.command, "ERR_CLI_USAGE", message, shaula.Obj.new().text("flag", flag).end())
+}
+
+/// The checks against what this desktop can do. A portal can target neither an
+/// output nor a region, and may ask the user, so those requests fail here
+/// instead of returning a different capture.
+fn Plan.fits(p: Plan, r: shaula.Runtime) fails { Stop } {
+    if !r.supported { fail stop(p.command, "ERR_UNSUPPORTED_COMPOSITOR", "unsupported compositor for shaula v1") }
+    if !r.has_route() {
+        fail stop_with(p.command, "ERR_CAPTURE_BACKEND_UNAVAILABLE", "no usable Wayland capture route is available",
+            r#"{"required":"grim on a compatible compositor or a Screenshot portal"}"#)
+    }
+    if r.backend is .Portal {
+        let flag = if p.headless { "--headless" } else if p.output_name is .Some(_) { "--output-name" } else if p.geometry is .Some(_) { "--geometry" } else { "" }
+        if !flag.is_empty() {
+            fail stop_with(p.command, "ERR_CAPTURE_MODE_UNSUPPORTED", "$flag is unavailable for portal capture",
+                shaula.Obj.new().text("backend", "portal-screenshot").text("flag", flag).end())
+        }
+        if p.previous() { fail stop_with(p.command, "ERR_CAPTURE_MODE_UNSUPPORTED", "previous-area is unavailable for portal capture", BY_PORTAL) }
+    }
+    if !r.captures() || p.mode == "window" { fail stop(p.command, "ERR_CAPTURE_MODE_UNSUPPORTED", "capture mode is unsupported by runtime capabilities") }
+}
+
+const BY_PORTAL: str = r#"{"backend":"portal-screenshot"}"#
+
+/// `shaula capture`. A failure the user did not cause also reaches the
+/// desktop: captures from a shortcut or the menu have no visible output.
+fn capture(args: Vec<str>) needs { Host } fails { Stop } {
+    let c = try { shaula.load_config(shaula.config_path())?.config } catch { shaula.Refused { code, message, .. } => { fail stop("capture", code, message) } }
+    let .Some(p) = plan(args, c) else {
+        fail usage("capture", "usage: shaula capture <quick|area|fullscreen|all-screens|previous-area> --json [flags]; see `shaula --help`")
+    }
+    let loud = c.notify_errors && !p.quiet && !p.dry
+    if (try run_capture(mut p, c, loud)) is .Err(s) {
+        let expected = s.why.code == "ERR_CLI_USAGE" || s.why.code == "ERR_SELECTION_CANCELLED" || s.why.code == "ERR_CAPTURE_IN_PROGRESS"
+        if loud && !expected { shaula.note_aside("Could not capture screenshot", s.why.message, true) }
+        fail s.clone()
+    }
+}
+
+fn run_capture(mut p: Plan, c: shaula.Config, loud: bool) needs { Host } fails { Stop } {
+    let given = p.check()?
+    let r = shaula.runtime()
+    p.fits(r)?
+    let lock = match move shaula.capture_lock() {
+        .Held(fd) => move fd
+        .Busy => { fail stop(p.command, "ERR_CAPTURE_IN_PROGRESS", "another capture is already in progress") }
+        .Failed => { fail stop(p.command, "ERR_OUTPUT_PATH_INVALID", "capture runtime state is unavailable") }
+    }
+    let got = try take(mut p, c, r, given)
+    std.sys.close_quiet(move lock)
+    match got {
+        .Err(s) => fail s.clone()
+        .Ok(.None) => ()
+        .Ok(.Some(shot)) => finish(p, c, shot, loud)
+    }
+}
+
+/// Everything that must not overlap with another capture. `.None` for a dry
+/// run, which has already answered.
+fn take(mut p: Plan, c: shaula.Config, r: shaula.Runtime, given: Option<shaula.Area>) -> Option<Shot> needs { Host } fails { Stop } {
+    let portal = r.backend is .Portal
+    let spot: Option<Region> = .None
+    if p.area() && portal && p.cancel { fail stop_with(p.command, "ERR_SELECTION_CANCELLED", "selection was cancelled by user", BY_PORTAL) }
+    if given is .Some(at) { spot = .Some(Region { at, local: at }) }
+    else if p.area() && !portal { spot = .Some(select(mut p)?) }
+    else if p.previous() {
+        let .Some(at) = shaula.previous_area() else { fail stop(p.command, "ERR_PREVIOUS_AREA_UNAVAILABLE", "previous area is unavailable") }
+        spot = .Some(Region { at, local: at })
+    }
+    if p.dry && (p.area() || p.previous()) {
+        dry_run(p, if spot is .Some(g) { g.at } else { shaula.Area { x: 0, y: 0, w: 0, h: 0 } })
+        if spot is .Some(g) { drop_frame(g) }
+        return .None
+    }
+    let shot = try shoot(p, c, r, spot)
+    if spot is .Some(g) { drop_frame(g) }
+    let shot = match shot {
+        .Ok(s) => s.clone()
+        .Err(s) => { fail s.clone() }
+    }
+    // An explicit region is a program's; `previous-area` belongs to the user.
+    if spot is .Some(g) && given is .None { let _ = shaula.remember_area(g.at) }
+    if p.copy {
+        shot.copied = (try shaula.copy_png(shot.path)) is .Ok(_)
+        if !shot.copied { shot.missed("clipboard_unavailable") }
+    }
+    if !p.headless {
+        let kept = shaula.remember_past(shaula.Past { path: shot.path.clone(), mime: "image/png", w: shot.w, h: shot.h, backend: shot.backend.clone(), at: shot.at.clone() })
+        if !kept { shot.missed("history_unavailable") }
+        if !shaula.remember_capture(shot.path) { shot.missed("recent_captures_unavailable") }
+    }
+    .Some(shot)
+}
+
+fn Shot.missed(mut s: Shot, what: str) { s.warnings.push(what.clone()); s.partial = true }
+
+/// Frames made for this capture live only until it ends.
+fn drop_frame(g: Region) needs { Host } {
+    if g.frame is .Some(f) && shaula.var("SHAULA_OVERLAY_BACKGROUND_PATH") is .None { let _ = try std.sys.Fs.remove(f) }
+}
+
+fn target(p: Plan, c: shaula.Config) -> Option<str> needs { Host } {
+    if p.output is .Some(path) {
+        // History and notifications outlive the working directory, and grim
+        // would take a bare `-` as its standard output.
+        return if path.contains("::invalid::") { .None } else { .Some(shaula.absolute(path)) }
+    }
+    if !p.save { return temporary(shaula.DEFAULT_TEMPLATE) }
+    let dir = shaula.save_dir(c.save_folder, true) ?? { return .None }
+    (try shaula.unique_path(dir, c.filename_template)).ok()
+}
+
+/// Takes the picture and checks that a whole PNG came out.
+fn shoot(p: Plan, c: shaula.Config, r: shaula.Runtime, spot: Option<Region>) -> Shot needs { Host } fails { Stop } {
+    let .Some(path) = target(p, c) else { fail stop(p.command, "ERR_OUTPUT_PATH_INVALID", "output path is not writable") }
+    if (try shaula.make_dirs(shaula.parent(path), 0o755)) is .Err(_) { fail stop(p.command, "ERR_OUTPUT_PATH_INVALID", "output path is not writable") }
+    if shaula.flag("SHAULA_INJECT_UNKNOWN_FAILURE") == .Some(true) { fail stop(p.command, "ERR_UNKNOWN_UNMAPPED", "injected unknown failure") }
+    let start = std.sys.Clock.now()
+    let wider = false
+    if spot is .Some(g) && g.frame is .Some(frame) {
+        if shaula.crop_png(frame, path, g.local, g.surface_w, g.surface_h) is .None { fail no_backend(p) }
+        let (w, h) = shaula.png_size(path) ?? { fail no_backend(p) }
+        return Shot { path, w, h, backend: "frozen-source", at: shaula.stamp(), ms: (std.sys.Clock.now() - start) / 1_000_000 }
+    }
+    if r.backend is .Portal {
+        ask_portal(p, path)?
+        if p.fullscreen() { wider = !keep_active_output(path) }
+    } else { wider = run_grim(p, r, spot, path)? }
+    let .Some((w, h)) = shaula.png_size(path) else {
+        fail stop(p.command, "ERR_CAPTURE_BACKEND_UNAVAILABLE", "capture backend did not produce a valid PNG")
+    }
+    let shot = Shot { path, w, h, backend: r.backend.label(), at: shaula.stamp(), ms: (std.sys.Clock.now() - start) / 1_000_000 }
+    // The image shows more than asked: the focused output is unknown here.
+    if wider { shot.warnings.push("focused_output_unavailable") }
+    shot
+}
+
+fn no_backend(p: Plan) -> Stop { stop(p.command, "ERR_CAPTURE_BACKEND_UNAVAILABLE", "capture backend unavailable") }
+
+/// Runs grim, or the stand-in tests configure. True when the focused output is
+/// unknown and grim took every output instead.
+fn run_grim(p: Plan, r: shaula.Runtime, spot: Option<Region>, path: str) -> bool needs { Host } fails { Stop } {
+    let argv: Vec<str> = []
+    let wider = false
+    if shaula.var("SHAULA_RUNTIME_CAPTURE_HELPER") is .Some(stand_in) {
+        argv = stand_in_argv(p, r, spot, stand_in, path)
+    } else {
+        let .Some(grim) = shaula.grim() else { fail no_backend(p) }
+        argv.push(grim)
+        if spot is .Some(g) { argv.push("-g"); argv.push(g.at.text()) }
+        else if p.fullscreen() {
+            match p.output_name.clone() ?? shaula.focused_output() ?? "" {
+                "" => { wider = true }
+                name => { argv.push("-o"); argv.push(name) }
+            }
+        }
+        argv.push(path.clone())
+    }
+    if shaula.run_quiet(argv) != .Some(0) { fail no_backend(p) }
+    wider
+}
+
+fn stand_in_argv(p: Plan, r: shaula.Runtime, spot: Option<Region>, program: str, path: str) -> Vec<str> {
+    let argv: Vec<str> = [program.clone(), "--backend", r.backend.label(), "--mode", if spot is .Some(_) { "area" } else { p.mode.clone() }]
+    if spot is .Some(g) && !(r.backend is .Portal) { argv.push("--geometry"); argv.push(g.at.text()) }
+    else if p.output_name is .Some(name) { argv.push("--output-name"); argv.push(name.clone()) }
+    argv.push("--output")
+    argv.push(path.clone())
+    argv
+}
+
+/// The portal helper tells its outcomes apart with its exit status.
+fn ask_portal(p: Plan, path: str) needs { Host } fails { Stop } {
+    let mode = if p.area() { "area" } else { p.mode.clone() }
+    let argv: Vec<str> = match shaula.var("SHAULA_RUNTIME_CAPTURE_HELPER") {
+        .Some(stand_in) => [stand_in.clone()]
+        .None => [shaula.helper("SHAULA_PORTAL_SCREENSHOT_HELPER_BIN", "shaula-portal-screenshot")]
+    }
+    for a in ["--backend", "portal-screenshot", "--mode", mode, "--output", path.clone()] { argv.push(a.clone()) }
+    match shaula.run_quiet(argv) ?? 30 {
+        0 => ()
+        23 => fail stop_with(p.command, "ERR_IPC_TIMEOUT", "portal screenshot request timed out", BY_PORTAL)
+        30 => fail no_backend(p)
+        33 => fail stop_with(p.command, "ERR_SELECTION_CANCELLED", "portal selection was cancelled by user", BY_PORTAL)
+        _ => fail stop_with(p.command, "ERR_UNKNOWN_UNMAPPED", "portal screenshot request failed", BY_PORTAL)
+    }
+}
+
+/// Portals return the whole desktop, so fullscreen keeps the active output.
+/// False when it is unknown or the image does not match the layout.
+fn keep_active_output(path: str) -> bool needs { Host } {
+    if std.sys.Env.var("SHAULA_COMPOSITOR") is .Some(_) { return true }
+    let .Some(w) = shaula.wayland(std.sys.Env.var("WAYLAND_DISPLAY")) else { return true }
+    if w.outputs.len() <= 1 { return true }
+    let name = shaula.focused_output() ?? { return false }
+    let left = w.outputs[0].x
+    let top = w.outputs[0].y
+    let right = left
+    let bottom = top
+    let active: Option<shaula.Output> = .None
+    for o in w.outputs {
+        left = std.num.min(left, o.x)
+        top = std.num.min(top, o.y)
+        right = std.num.max(right, o.x + o.width)
+        bottom = std.num.max(bottom, o.y + o.height)
+        if o.name == name && o.width > 0 && o.height > 0 { active = .Some(o.clone()) }
+    }
+    let .Some(o) = active else { return false }
+    let (image_w, image_h) = shaula.png_size(path) ?? { return false }
+    let across = image_w.to_f64() / (right - left).to_f64()
+    let down = image_h.to_f64() / (bottom - top).to_f64()
+    if (across - down).abs() > 0.01 * across { return false }
+    let part = shaula.Area { x: o.x - left, y: o.y - top, w: o.width.to_u32(), h: o.height.to_u32() }
+    shaula.crop_png(path, path, part, (right - left).to_u32(), (bottom - top).to_u32()) is .Some(_)
+}
+
+const PRETEND: str = "SHAULA_OVERLAY_HELPER_STDIO_TEST_MODE"
+
+fn on_test_screen(at: shaula.Area) -> Region { Region { at, local: at, surface_w: 1920, surface_h: 1080 } }
+
+/// Lets the user pick a region. In frozen mode the screen is captured first,
+/// so the picture shows the moment the shortcut was pressed.
+fn select(mut p: Plan) -> Region needs { Host } fails { Stop } {
+    let details = shaula.Obj.new().text("mode", p.mode).end()
+    let cancelled = stop_with(p.command, "ERR_SELECTION_CANCELLED", "selection was cancelled by user", details)
+    let invalid = stop_with(p.command, "ERR_OVERLAY_PROTOCOL_INVALID", "overlay helper produced invalid protocol payload", details)
+    let absent = stop_with(p.command, "ERR_OVERLAY_UNAVAILABLE", "overlay helper is unavailable", details)
+    if p.cancel { fail cancelled }
+    let trial = std.sys.Env.var(PRETEND)
+    if trial is .Some(kind) {
+        match kind {
+            "cancel" => { fail cancelled }
+            "interaction_cancel" => { fail cancelled }
+            "timeout" => { fail stop_with(p.command, "ERR_OVERLAY_TIMEOUT", "overlay helper timed out", details) }
+            "unavailable" => { fail absent }
+            "malformed" => { fail invalid }
+            _ => ()
+        }
+    }
+    let output: Option<str> = if p.dry { .None } else { shaula.focused_output() }
+    let frame: Option<str> = .None
+    if p.frozen && !p.dry && (trial is .None || shaula.var("SHAULA_OVERLAY_BACKGROUND_PATH") is .Some(_)) {
+        frame = freeze(output)
+        if frame is .None { fail stop(p.command, "ERR_CAPTURE_BACKEND_UNAVAILABLE", "frozen capture source unavailable") }
+    }
+    if trial is .Some(_) { return Region { frame, ..on_test_screen(shaula.Area { x: 320, y: 180, w: 640, h: 360 }) } }
+    if p.dry || shaula.flag("SHAULA_CAPTURE_FORCE_NONINTERACTIVE_SELECTION") == .Some(true) {
+        return Region { frame, ..on_test_screen(shaula.Area { x: 100, y: 100, w: 400, h: 300 }) }
+    }
+    let env: Vec<(str, str)> = [("SHAULA_OVERLAY_INTERACTION_MODE", if p.mode == "quick" { "quick" } else { "area" })]
+    if p.aspect is .Some(a) { env.push(("SHAULA_OVERLAY_ASPECT", a.clone())) }
+    if p.frozen { env.push(("SHAULA_OVERLAY_REGION_MODE", "frozen")) }
+    if frame is .Some(f) { env.push(("SHAULA_OVERLAY_BACKGROUND_PATH", f.clone())) }
+    if output is .Some(o) { env.push(("SHAULA_OVERLAY_OUTPUT_NAME", o.clone())) }
+    let ran = shaula.run_with([shaula.helper("SHAULA_OVERLAY_HELPER_BIN", "shaula-overlay")], env)
+    let g = Region { frame, ..on_test_screen(shaula.Area { x: 0, y: 0, w: 1, h: 1 }) }
+    let .Some(ran) = ran else { drop_frame(g); fail absent }
+    let got = shaula.parse_outcome(ran.out)
+    let picked: Option<shaula.Picked> = if got is .Some(.Picked(k)) && ran.code == 0 && k.local.x >= 0 && k.local.y >= 0 { .Some(k.clone()) } else { .None }
+    let .Some(k) = picked else {
+        drop_frame(g)
+        if got is .Some(.Failed { .. }) || (got is .None && ran.code != 0) { fail absent }
+        if got is .Some(.Cancelled(_)) && ran.code == 0 { fail cancelled }
+        fail invalid
+    }
+    match k.action {
+        .Copy => { p.copy = true; p.preview = false }
+        .Save => { p.save = true; p.preview = false }
+        .Capture => ()
+    }
+    Region { at: k.at, local: k.local, surface_w: k.surface.w, surface_h: k.surface.h, ..g }
+}
+
+/// Captures the frame a frozen overlay shows. The user waits for it, so grim
+/// writes it without compression: 25 ms instead of 250 ms at 1080p.
+fn freeze(output: Option<str>) -> Option<str> needs { Host } {
+    if shaula.var("SHAULA_OVERLAY_BACKGROUND_PATH") is .Some(path) { return if shaula.is_file(path) { .Some(path.clone()) } else { .None } }
+    if shaula.flag("SHAULA_OVERLAY_DISABLE_BACKGROUND") == .Some(true) { return .None }
+    let dir = shaula.session_dir("overlay", 0o700) ?? { return .None }
+    // Killed captures leave frames behind. The session lock is held, so none
+    // of them is in use.
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.name.starts_with("background-") { let _ = try std.sys.Fs.remove(std.path.join(dir, e.name)) }
+    }
+    let path = std.path.join(dir, "background-${std.sys.Clock.wall().ns / 1_000_000}.png")
+    let argv: Vec<str> = [shaula.grim() ?? { return .None }, "-l", "0"]
+    if output is .Some(name) { argv.push("-o"); argv.push(name.clone()) }
+    argv.push(path.clone())
+    if shaula.run_quiet(argv) == .Some(0) { return .Some(path) }
+    let _ = try std.sys.Fs.remove(path)
+    .None
+}
+
+fn dry_run(p: Plan, at: shaula.Area) needs { Host } {
+    let sides = shaula.Obj.new().int("x", at.x.to_i64()).int("y", at.y.to_i64()).int("width", at.w.to_i64()).int("height", at.h.to_i64()).end()
+    shaula.say(envelope(p.command, true)
+        .raw("selection", shaula.Obj.new()
+            .text("mode", if p.aspect is .Some(_) { "fixed-aspect" } else { "freeform" })
+            .maybe("aspect", p.aspect)
+            .raw("geometry", sides)
+            .bool("cancelled", false)
+            .end())
+        .raw("preview", shaula.Obj.new().bool("attempted", false).bool("ok", false).raw("error", "null").end())
+        .texts("warnings", [])
+        .end())
+    shaula.say("\n")
+}
+
+/// Notifications, Preview and the answer. The lock is free by now, so another
+/// capture can start while Preview stays open.
+fn finish(p: Plan, c: shaula.Config, shot: Shot, loud: bool) needs { Host } {
+    if p.copy && !shot.copied && loud { shaula.note_aside("Could not copy screenshot", "Copy failed", true) }
+    if !p.quiet && c.notify_success {
+        if p.save {
+            let _ = shaula.note_saved(shaula.self_path() ?? "shaula", shot.path, c.notify_thumbnails)
+        } else if shot.copied && !p.preview {
+            shaula.note_aside("Screenshot captured", "You can paste the image from the clipboard.", false)
+        }
+    }
+    let seen: Option<shaula.Previewed> = .None
+    if p.preview && show_preview(shot.path, c, p.copy) is .Closed(got) { seen = .Some(got.clone()) }
+    let ok = seen is .Some(_)
+    let got = seen ?? shaula.Previewed {}
+    let action: Option<str> = if ok { .Some(got.action.clone()) } else { .None }
+    let saved: Option<str> = if p.save { .Some(shot.path.clone()) } else { .None }
+    let size = shaula.Obj.new().int("width", shot.w.to_i64()).int("height", shot.h.to_i64()).end()
+    let preview = shaula.Obj.new()
+        .bool("attempted", p.preview)
+        .bool("ok", ok)
+        .raw("error", "null")
+        .maybe("action", action)
+        .bool("copied", got.copied)
+        .bool("saved", got.saved)
+        .maybe("saved_path", got.saved_path)
+        .end()
+    let warnings = shot.warnings.clone()
+    if shot.backend == "portal-screenshot" { warnings.push("portal_fallback") }
+    let result = shaula.Obj.new()
+        .text("mode", p.mode)
+        .text("path", shot.path)
+        .text("mime", "image/png")
+        .raw("dimensions", size)
+        .text("backend_used", shot.backend)
+        .int("latency_ms", shot.ms.to_i64())
+        .raw("saved", shaula.Obj.new().bool("ok", p.save).maybe("path", saved).end())
+        .raw("clipboard", shaula.Obj.new().bool("ok", shot.copied).end())
+        .raw("preview", preview)
+        .end()
+    shaula.say(shaula.Obj.new()
+        .bool("ok", true)
+        .text("contract_version", shaula.CONTRACT)
+        .text("command", p.command)
+        .text("timestamp", shot.at)
+        .text("mode", p.mode)
+        .text("path", shot.path)
+        .text("mime", "image/png")
+        .raw("dimensions", size)
+        .text("backend_used", shot.backend)
+        .int("latency_ms", shot.ms.to_i64())
+        .bool("degraded", shot.backend == "portal-screenshot")
+        .raw("saved", shaula.Obj.new().bool("ok", p.save).maybe("path", saved).raw("error", "null").end())
+        .raw("clipboard", shaula.Obj.new().bool("ok", shot.copied).raw("error", "null").end())
+        .raw("preview", preview)
+        .bool("partial", shot.partial || (p.preview && !ok))
+        .raw("result", result)
+        .texts("warnings", warnings)
+        .end())
+    shaula.say("\n")
+}

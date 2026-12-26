@@ -1,0 +1,141 @@
+namespace shaula.cli
+
+/// `shaula preflight`: whether this session can capture. The checks run in a
+/// fixed order, so the same broken session always gives the same `ERR_*` code.
+fn preflight(args: Vec<str>) needs { Host } fails { Stop } {
+    if args.len() != 1 || args[0] != "--json" { fail usage("preflight", "--json is required") }
+    let r = shaula.runtime()
+    let seen = shaula.Obj.new().text("detected_compositor", r.compositor.label).end()
+    if !r.supported { fail stop_with("preflight", "ERR_UNSUPPORTED_COMPOSITOR", "unsupported compositor for shaula v1", seen) }
+    if std.sys.Env.var("WAYLAND_DISPLAY") is .None { fail stop_with("preflight", "ERR_PREFLIGHT_ENV_NOT_READY", "wayland environment is not ready", seen) }
+    if !r.has_route() { fail stop_with("preflight", "ERR_CAPTURE_BACKEND_UNAVAILABLE", "no usable Wayland capture route is available", seen) }
+    let result = shaula.Obj.new()
+        .text("compositor", r.compositor.label)
+        .bool("wayland", true)
+        .text("backend", r.backend.label())
+        .bool("portal_available", r.portal)
+        .end()
+    let warnings: Vec<str> = if r.backend is .Portal { ["portal_fallback"] } else { [] }
+    shaula.say(envelope("preflight", true)
+        .text("compositor", r.compositor.label)
+        .bool("ready", true)
+        .raw("result", result)
+        .texts("warnings", warnings)
+        .end())
+    shaula.say("\n")
+}
+
+/// `shaula capabilities list`. The top-level fields repeat `result` for
+/// readers of the first contract version.
+fn capabilities(args: Vec<str>) needs { Host } fails { Stop } {
+    let name = "capabilities list"
+    let flags = if !args.is_empty() && args[0] == "list" { args.view_of()[1..args.len()] } else { args.view_of()[0..args.len()] }
+    if flags.len() != 1 || flags[0] != "--json" { fail usage(name, "usage: shaula capabilities [list] --json") }
+    let r = shaula.runtime()
+    if !r.supported {
+        fail stop_with(name, "ERR_UNSUPPORTED_COMPOSITOR", "unsupported compositor for shaula v1", shaula.Obj.new().text("detected_compositor", r.compositor.label).end())
+    }
+    if !r.has_route() {
+        fail stop_with(name, "ERR_CAPTURE_BACKEND_UNAVAILABLE", "no usable Wayland capture route is available",
+            shaula.Obj.new().text("detected_compositor", r.compositor.label).bool("grim_available", r.grim).bool("portal_available", r.portal).end())
+    }
+    let can = r.captures()
+    let modes = shaula.Obj.new().bool("area", can).bool("fullscreen", can).bool("all_screens", can).bool("window", false).end()
+    let copies = shaula.clipboard_available()
+    let result = shaula.Obj.new()
+        .raw("capture", modes)
+        .text("backend", r.backend.label())
+        .texts("fallbacks", r.fallbacks())
+        .text("compositor", r.compositor.label)
+        .text("ipc_version", "1.0.0")
+        .bool("portal_available", r.portal)
+        .bool("portal_window_capable", r.portal_window)
+        .bool("overlay_supported", r.overlay)
+        .bool("grim_available", r.grim)
+        .bool("capture_route_available", true)
+        .bool("clipboard_provider_available", copies)
+        .end()
+    let warnings: Vec<str> = ["window_capture_degraded"]
+    if r.backend is .Portal { warnings.push("portal_fallback") }
+    shaula.say(envelope(name, true)
+        .raw("capture", modes)
+        .text("backend", r.backend.label())
+        .texts("fallbacks", r.fallbacks())
+        .bool("portal_window_capable", r.portal_window)
+        .bool("grim_available", r.grim)
+        .bool("capture_route_available", true)
+        .bool("clipboard_provider_available", copies)
+        .raw("result", result)
+        .texts("warnings", warnings)
+        .end())
+    shaula.say("\n")
+}
+
+fn explore(args: Vec<str>) needs { Host } fails { Stop } {
+    let json = false
+    let brief = false
+    for a in args {
+        if a == "--json" { json = true } else if a == "--brief" { brief = true } else { fail usage("explore", "unsupported flag") }
+    }
+    if !json { fail usage("explore", "--json is required") }
+    let r = shaula.runtime()
+    let i = shaula.explore(r.compositor, shaula.focused_output(), brief)
+    answer("explore", i.json, if !i.outputs { ["explore_inventory_unavailable"] } else if !i.windows { ["explore_windows_unavailable"] } else { [] })
+}
+
+/// `shaula doctor`: what is installed and how the parts stand. It reports
+/// problems as fields and only fails for wrong usage.
+fn doctor(args: Vec<str>, origin: shaula.Origin) needs { Host } fails { Stop } {
+    if args.len() != 1 || args[0] != "--json" { fail usage("doctor", "--json is required") }
+    let config = shaula.config_path()
+    let dir: Option<str> = match shaula.config_dir() {
+        .Some(d) => .Some(std.path.join(d, "noctalia"))
+        .None => .None
+    }
+    let there = dir ?? "/nonexistent"
+    let version = shaula.noctalia_version()
+    let keys = shaula.shortcuts()
+    let shown = shaula.Obj.new()
+        .bool("query_ok", keys.problem is .None)
+        .bool("setup_completed", keys.setup_completed)
+        .text("choice", keys.choice.token())
+        .bool("enabled_requested", keys.choice is .Enabled)
+        .text("backend", keys.holder.token())
+        .text("state", keys.state.token())
+        .bool("autostart_installed", keys.autostart)
+        .bool("provider_running", keys.provider_running)
+        .bool("activation_ready", keys.ready)
+        .int("portal_version", keys.portal_version.to_i64())
+        .text("detail", keys.detail.clone() ?? keys.problem.clone() ?? "")
+        .text("error_code", keys.code)
+        .texts("triggers", [(if i < keys.triggers.len() { keys.triggers[i].clone() } else { "" }) for i in 0..4])
+        .end()
+    let wayland = shaula.Obj.new()
+        .maybe("wayland_display", if std.sys.Env.var("WAYLAND_DISPLAY") is .Some(_) { .Some("present") } else { .None })
+        .text("source", origin.token())
+        .end()
+    shaula.say(envelope("doctor", true)
+        .raw("paths", shaula.Obj.new()
+            .text("binary", shaula.self_path() ?? "shaula")
+            .text("config_file", config.clone() ?? "")
+            .bool("config_exists", shaula.exists(config ?? "/nonexistent"))
+            .end())
+        .raw("wayland", wayland)
+        .raw("tools", shaula.Obj.new()
+            .raw("grim", shaula.Obj.new().bool("found", shaula.grim() is .Some(_)).end())
+            .raw("wl-copy", shaula.Obj.new().bool("found", shaula.clipboard_available()).end())
+            .end())
+        .raw("noctalia", shaula.Obj.new()
+            .bool("dir_exists", shaula.is_dir(there))
+            .bool("plugins_dir_exists", shaula.is_dir(std.path.join(there, "plugins")))
+            .bool("plugins_json_exists", shaula.is_file(std.path.join(there, "plugins.json")))
+            .bool("settings_json_exists", shaula.is_file(std.path.join(there, "settings.json")))
+            .bool("shaula_plugin_dir_exists", shaula.is_dir(std.path.join(there, "plugins/shaula")))
+            .raw("version", if version == 0 { "null" } else { "$version" })
+            .bool("plugin_installed", shaula.noctalia_installed())
+            .end())
+        .raw("shortcuts", shown)
+        .texts("warnings", [])
+        .end())
+    shaula.say("\n")
+}

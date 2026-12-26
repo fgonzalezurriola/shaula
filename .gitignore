@@ -15,3 +15,6 @@ web/.output/
 .qa/evidence/
 
 .DS_Store
+
+# Blood store and build outputs
+.blood/

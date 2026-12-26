@@ -1,0 +1,129 @@
+namespace ui
+
+/// A cairo context being drawn on.
+@repr(transparent) @derive(Copy)
+pub struct Pen { priv at: u64 }
+
+/// Pixels cairo can paint. Freed only on request.
+@repr(transparent) @derive(Copy, Eq)
+pub struct Image { priv at: u64 }
+
+@repr(C) @derive(Copy)
+pub struct Extents { pub x_bearing: f64, pub y_bearing: f64, pub w: f64, pub h: f64, pub x_advance: f64, pub y_advance: f64 }
+
+/// Records a drawing and hands it to a picture widget, which replays it at
+/// the screen's own resolution. No draw callback is involved.
+@inline pub fn draw(picture: Obj, w: i32, h: i32, f: Pen -> ()) needs { Gtk } {
+    let area = Box4 { x: 0.0, y: 0.0, w: w.to_f32(), h: h.to_f32() }
+    let s = Gtk.snapshot()
+    let p = Gtk.snapshot_cairo(s, area)
+    f(p)
+    Gtk.pen_free(p)
+    let size = Box4 { x: w.to_f32(), y: h.to_f32(), w: 0.0, h: 0.0 }
+    let paint = Gtk.snapshot_done(s, size)
+    Gtk.picture_show(picture, paint)
+    Gtk.unref(paint)
+}
+
+/// A picture of RGB or RGBA rows, for cairo.
+pub fn image(w: u64, h: u64, channels: u64, data: [u8]) -> Image needs { Gtk } {
+    // Cairo wants native-endian ARGB with colour multiplied by alpha.
+    let i = Gtk.image(if channels == 4 { 0 } else { 1 }, w.to_i32(), h.to_i32())
+    let out: Vec<u8> = Vec.filled(w * h * 4, 255)
+    if channels == 4 {
+        for k in 0..w * h {
+            let a = data[k * 4 + 3].to_u32()
+            out[k * 4] = mul(data[k * 4 + 2], a)
+            out[k * 4 + 1] = mul(data[k * 4 + 1], a)
+            out[k * 4 + 2] = mul(data[k * 4], a)
+            out[k * 4 + 3] = a.to_u8()
+        }
+    } else if channels == 3 {
+        for k in 0..w * h {
+            out[k * 4] = data[k * 3 + 2]
+            out[k * 4 + 1] = data[k * 3 + 1]
+            out[k * 4 + 2] = data[k * 3]
+        }
+    }
+    Gtk.image_flush(i)
+    // Cairo's rows of 32-bit pixels never have padding.
+    let _ = Gtk.copy_in(Gtk.image_data(i), out.view_of(), out.len())
+    Gtk.image_dirty(i)
+    i
+}
+
+priv fn mul(c: u8, a: u32) -> u8 { ((c.to_u32() * a + 127) / 255).to_u8() }
+
+pub fn Pen.rgba(p: Pen, r: f64, g: f64, b: f64, a: f64) needs { Gtk } { Gtk.rgba(p, r, g, b, a) }
+
+pub fn Pen.rect(p: Pen, x: f64, y: f64, w: f64, h: f64) needs { Gtk } { Gtk.rect(p, x, y, w, h) }
+
+pub fn Pen.fill(p: Pen) needs { Gtk } { Gtk.fill(p) }
+
+pub fn Pen.stroke(p: Pen, w: f64) needs { Gtk } {
+    Gtk.line_width(p, w)
+    Gtk.stroke(p)
+}
+
+pub fn Pen.line(p: Pen, x: f64, y: f64, to_x: f64, to_y: f64) needs { Gtk } {
+    Gtk.move_to(p, x, y)
+    Gtk.line_to(p, to_x, to_y)
+}
+
+pub fn Pen.image(p: Pen, i: Image) needs { Gtk } {
+    Gtk.source_image(p, i, 0.0, 0.0)
+    Gtk.paint(p)
+}
+
+/// Runs `f` with changes to colour, clip and transform undone after it.
+@inline pub fn Pen.apart(p: Pen, f: () -> ()) needs { Gtk } {
+    Gtk.save(p)
+    f()
+    Gtk.restore(p)
+}
+
+const PI: f64 = 3.141592653589793
+
+pub fn Pen.round(p: Pen, x: f64, y: f64, w: f64, h: f64, radius: f64) needs { Gtk } {
+    let r = std.f64.min(radius, std.f64.min(w, h) / 2.0)
+    Gtk.sub_path(p)
+    Gtk.arc(p, x + r, y + r, r, PI, 1.5 * PI)
+    Gtk.arc(p, x + w - r, y + r, r, 1.5 * PI, 2.0 * PI)
+    Gtk.arc(p, x + w - r, y + h - r, r, 0.0, 0.5 * PI)
+    Gtk.arc(p, x + r, y + h - r, r, 0.5 * PI, PI)
+    Gtk.close_path(p)
+}
+
+/// Reads an image file of any format GDK knows: its size and its RGBA rows.
+pub fn decode(file: [u8]) -> Option<(u64, u64, Vec<u8>)> needs { Gtk } {
+    let bytes = Gtk.bytes(file, file.len())
+    let t = Gtk.texture(bytes, 0)
+    Gtk.bytes_free(bytes)
+    if t.at == 0 { return .None }
+    let (w, h) = (Gtk.texture_w(t).to_u64(), Gtk.texture_h(t).to_u64())
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0)
+    let d = Gtk.download(t)
+    // GDK_MEMORY_R8G8B8A8, whose colours are not multiplied by alpha.
+    Gtk.download_format(d, 5)
+    Gtk.download_into(d, mut out, w * 4)
+    Gtk.download_free(d)
+    Gtk.unref(t)
+    .Some((w, h, move out))
+}
+
+/// The pixels cairo drew, as RGBA rows whose colours are not multiplied by
+/// alpha.
+pub fn Image.pixels(i: Image, w: u64, h: u64) -> Vec<u8> needs { Gtk } {
+    Gtk.image_flush(i)
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0)
+    let _ = Gtk.copy_out(mut out, Gtk.image_data(i), w * h * 4)
+    for k in 0..w * h {
+        let (b, g, r, a) = (out[k * 4], out[k * 4 + 1], out[k * 4 + 2], out[k * 4 + 3].to_u32())
+        out[k * 4] = part(r, a)
+        out[k * 4 + 1] = part(g, a)
+        out[k * 4 + 2] = part(b, a)
+    }
+    out
+}
+
+priv fn part(c: u8, a: u32) -> u8 { if a == 255 { c } else if a == 0 { 0 } else { std.num.min((c.to_u32() * 255 + a / 2) / a, 255).to_u8() } }
