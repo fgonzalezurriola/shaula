@@ -35,12 +35,8 @@ pub fn backups_of(path: str) -> Vec<str> needs { std.sys.Fs } {
 /// everyone, as screenshots and settings are; an old one keeps its mode.
 pub fn put_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } { put_like(path, path, bytes)? }
 
-/// The same with the mode of `model`, so a backup is as private as its original.
-priv fn put_like(path: str, model: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let mode: u32 = match status(model) {
-        .Some(s) => s.mode.to_u32() & 0o777
-        .None => 0o644
-    }
+/// Writes the whole file atomically with explicit POSIX permission bits.
+pub fn put_file_mode(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
     let f = std.sys.AtomicFile.create(path, mode)?
     match (try f.write_all(bytes)) {
         .Ok(_) => std.sys.AtomicFile.commit(move f)?
@@ -49,4 +45,13 @@ priv fn put_like(path: str, model: str, bytes: [u8]) needs { std.sys.Fs } fails 
             fail e.clone()
         }
     }
+}
+
+/// The same with the mode of `model`, so a backup is as private as its original.
+priv fn put_like(path: str, model: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let mode: u32 = match status(model) {
+        .Some(s) => s.mode.to_u32() & 0o777
+        .None => 0o644
+    }
+    put_file_mode(path, bytes, mode)?
 }

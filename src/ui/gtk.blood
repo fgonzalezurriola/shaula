@@ -128,6 +128,8 @@ pub extern service Gtk {
     fn text_view_tabs(t: Obj, on: bool) = "gtk_text_view_set_accepts_tab"
     fn text_view_buffer(t: Obj) -> Obj = "gtk_text_view_get_buffer"
     fn buffer_set(b: Obj, @ptr t: [u8], n: i32) = "gtk_text_buffer_set_text"
+    fn buffer_end(b: Obj, iter: u64) = "gtk_text_buffer_get_end_iter"
+    fn buffer_place(b: Obj, iter: u64) = "gtk_text_buffer_place_cursor"
     fn list_box() -> Obj = "gtk_list_box_new"
     fn list_box_add(l: Obj, c: Obj) = "gtk_list_box_append"
     fn list_box_clear(l: Obj) = "gtk_list_box_remove_all"
@@ -387,7 +389,15 @@ pub fn give_memory_back() needs { Gtk } {
 }
 
 /// The modifiers held right now, for events that do not carry them.
-pub fn held() -> u32 needs { Gtk } { Gtk.mods(Gtk.mouse(Gtk.seat(Gtk.display()))) & HELD }
+pub fn held() -> u32 needs { Gtk } {
+    let d = Gtk.display()
+    if d.at == 0 { return 0 }
+    let s = Gtk.seat(d)
+    if s.at == 0 { return 0 }
+    let m = Gtk.mouse(s)
+    if m.at == 0 { return 0 }
+    Gtk.mods(m) & HELD
+}
 
 /// Shows an SVG in an image widget at `px`, sharp on scaled screens too.
 /// False when it is not a drawing gdk-pixbuf can read.

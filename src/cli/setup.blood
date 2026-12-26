@@ -178,7 +178,7 @@ fn wants(c: Choices, there: bool, said: Say, subject: str, question: str, intera
 /// optional integrations. It prints lines for people and exits with 1 when a
 /// part failed; only wrong usage and an unusable configuration are `ERR_*`.
 fn setup(args: Vec<str>) -> u8 needs { Host } fails { Stop } {
-    if args.contains("--help") { shaula.say(SETUP_HELP); return 0 }
+    if !args.is_empty() && args[0] == "--help" { shaula.say(SETUP_HELP); return 0 }
     let .Some(c) = choices(args) else { fail usage("setup", "unsupported setup flag") }
 
     let unusable = stop("setup", "ERR_CONFIG_UNREADABLE", "configuration path could not be resolved")

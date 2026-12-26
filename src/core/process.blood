@@ -51,12 +51,12 @@ pub fn succeeds(argv: Vec<str>) -> bool needs { std.sys.Env, std.sys.Process } {
 
 /// How starting a program that outlives this one went.
 @derive(Copy, Eq)
-pub enum Start { Ready, Unavailable, Late, WrongReply, Exited, Broken }
+pub enum Start { Ready, Unavailable, Late, WrongReply, Exited { code: i32 }, Broken }
 
 /// Starts `argv` in its own session, gives it `input` and waits until it
-/// prints exactly `ready`. Only then is it left running: every other outcome
-/// kills it, so a failed start leaves no process behind.
-pub fn start_detached(argv: Vec<str>, input: [u8], ready: str, limit_ns: u64) -> Start needs { std.sys.Env, std.sys.Process } {
+/// prints `ready` as its first line. Only then is it left running: every other
+/// outcome kills it, so a failed start leaves no process behind.
+pub fn start_detached(argv: Vec<str>, input: [u8], ready: str, limit_ns: u64) -> Start needs { std.sys.Clock, std.sys.Env, std.sys.Process } {
     let cmd = command(argv, [])
     let opts = std.sys.SpawnOptions {
         stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true
@@ -75,17 +75,39 @@ pub fn leave(move child: std.sys.IoChild) needs { std.sys.Process } {
     }
 }
 
-priv fn greet(mut child: std.sys.IoChild, input: [u8], ready: str, limit_ns: u64) -> Start needs { std.sys.Process } {
-    if (try child.write_all(input)) is .Err(_) { return .Broken }
+priv fn greet(mut child: std.sys.IoChild, input: [u8], ready: str, limit_ns: u64) -> Start needs { std.sys.Clock, std.sys.Process } {
+    let deadline = std.sys.Clock.now() + limit_ns
+    if (try child.write_all(input)) is .Err(_) {
+        child.close_stdin()
+        if (try child.wait_within(100_000_000)) is .Ok(.Some(e)) { return .Exited(exit_code(e)) }
+        return .Broken
+    }
     child.close_stdin()
     let got = std.bytes.Bytes.new()
-    while got.len() < ready.len() {
-        let n = try { child.read_stdout_within(mut got, limit_ns)? } catch {
+    while std.bytes.find_byte(got.view_of(), 0, got.len(), '\n') == got.len() && got.len() < 1024 {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return .Late }
+        let n = try { child.read_stdout_within(mut got, deadline - now)? } catch {
             std.sys.IoError { kind, .. } => { return if kind is .TimedOut { .Late } else { .Broken } }
         }
-        if n == 0 { return if got.len() == 0 { .Exited } else { .WrongReply } }
+        if n == 0 {
+            if got.len() == 0 {
+                let code = match (try child.wait_within(100_000_000)) {
+                    .Ok(.Some(e)) => exit_code(e)
+                    _ => 1
+                }
+                return .Exited(code)
+            }
+            return .WrongReply
+        }
     }
-    if (got.to_str() ?? "") == ready { .Ready } else { .WrongReply }
+    let nl = std.bytes.find_byte(got.view_of(), 0, got.len(), '\n')
+    let line_end = if nl < got.len() { nl + 1 } else { got.len() }
+    let line = std.bytes.to_str(got.view_of()[0..line_end]) ?? ""
+    if line != ready { return .WrongReply }
+    // Catch a provider that announces readiness and exits immediately.
+    if (try child.try_wait()) is .Ok(.Some(e)) { return .Exited(exit_code(e)) }
+    .Ready
 }
 
 /// Starts `argv` in its own session, where it can outlive this process.

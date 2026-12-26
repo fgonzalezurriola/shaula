@@ -233,8 +233,12 @@ pub fn Config.flags(c: Config) -> Vec<str> {
     out
 }
 
-/// A capture that is not previewed, copied nor saved would be lost.
+/// A capture that is not previewed, copied nor saved would be lost, and
+/// folder/template/anchor values must remain parseable on reload.
 pub fn Config.valid(c: Config) -> bool {
+    if !valid_folder(c.save_folder) || c.save_folder.len() > 4095 { return false }
+    if !valid_template(c.filename_template) { return false }
+    if !one_of(c.relative_to, "top-left top-right bottom-left bottom-right center") { return false }
     for a in c.after { if a.skip_preview && !a.copy && !a.save { return false } }
     true
 }
@@ -373,6 +377,19 @@ pub fn save_config(path: str, c: Config) needs { std.sys.Clock, std.sys.Fs } fai
     }
     let kept = backups_of(path)
     for i in 5..std.num.max(5, kept.len()) { let _ = try std.sys.Fs.remove(kept[i]) }
+}
+
+/// Replaces `path` with clean defaults after backing up any existing file,
+/// discarding malformed lines that `save_config` would otherwise preserve.
+pub fn reset_config(path: str) -> Config needs { std.sys.Clock, std.sys.Fs } fails { Refused } {
+    let fresh = Config.new()
+    let text = patch_config("", fresh)
+    try { let _ = replace_file(path, text)? } catch {
+        std.sys.IoError { .. } => fail refused("ERR_CONFIG_UNREADABLE", "configuration file is unreadable")
+    }
+    let kept = backups_of(path)
+    for i in 5..std.num.max(5, kept.len()) { let _ = try std.sys.Fs.remove(kept[i]) }
+    fresh
 }
 
 /// Adds the keys of one section to `o`.

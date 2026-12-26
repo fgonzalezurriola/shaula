@@ -13,9 +13,9 @@ pub enum Lock { Held { fd: std.os.Fd }, Busy, Failed }
 
 pub fn capture_lock() -> Lock needs { std.sys.Env, std.sys.Fs } {
     let path = runtime_path("capture.lock")
-    if (try make_dirs(parent(path), 0o755)) is .Err(_) { return .Failed }
-    // NoFollow matters for the shared /tmp/shaula fallback.
-    let .Ok(fd) = (try std.sys.Fs.open(path, .ReadWriteCreateNoFollow)) else { return .Failed }
+    if (try make_dirs(parent(path), 0o700)) is .Err(_) { return .Failed }
+    // NoFollow and 0600 matter for the shared /tmp/shaula fallback.
+    let .Ok(fd) = (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 0o600)) else { return .Failed }
     match (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) {
         .Ok(_) => .Held(move fd)
         .Err(e) => {
@@ -27,7 +27,7 @@ pub fn capture_lock() -> Lock needs { std.sys.Env, std.sys.Fs } {
 
 /// Waits for a lock file and holds it until the descriptor is closed.
 pub fn lock_file(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
-    let .Ok(fd) = (try std.sys.Fs.open(path, .ReadWriteCreateNoFollow)) else { return .None }
+    let .Ok(fd) = (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 0o600)) else { return .None }
     if (try std.sys.Fs.lock(fd, .Exclusive)) is .Ok(_) { return .Some(move fd) }
     std.sys.close_quiet(move fd)
     .None
@@ -68,7 +68,7 @@ pub fn past_captures() -> Vec<Past> needs { std.sys.Env, std.sys.Fs } {
 pub fn remember_past(p: Past) -> bool needs { std.sys.Env, std.sys.Fs } {
     if p.path.contains("|") || p.path.contains("\n") { return false }
     let file = history_path()
-    if (try make_dirs(parent(file), 0o755)) is .Err(_) { return false }
+    if (try make_dirs(parent(file), 0o700)) is .Err(_) { return false }
     let text = "${p.path}|${p.mime}|${p.w}|${p.h}|${p.backend}|${p.at}\n"
     let kept: u64 = 1
     for line in (std.sys.Fs.read_text(file) ?? "").split("\n") {

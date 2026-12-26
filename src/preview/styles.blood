@@ -134,8 +134,8 @@ priv fn Kind.read(k: Kind, file: shaula.Ini) -> Style {
     let s = k.first()
     if file.get(k.group(), if k == .Light { "border-color" } else { "color" }) is .Some(t) && parse_color(t) is .Some(c) { s.color = c.alpha(s.color.a) }
     let (low, high) = k.widths()
-    if file.get(k.group(), k.width_key()) is .Some(t) && (try std.num.parse_f64(t)) is .Ok(w) { s.width = std.f64.clamp(w, low, high) }
-    if k.faintest() is .Some(least) && file.get(k.group(), "opacity") is .Some(t) && (try std.num.parse_f64(t)) is .Ok(o) { s.color.a = std.f64.clamp(o, least, 1.0) }
+    if file.get(k.group(), k.width_key()) is .Some(t) && (try std.num.parse_f64(t)) is .Ok(w) && std.f64.is_finite(w) { s.width = std.f64.clamp(w, low, high) }
+    if k.faintest() is .Some(least) && file.get(k.group(), "opacity") is .Some(t) && (try std.num.parse_f64(t)) is .Ok(o) && std.f64.is_finite(o) { s.color.a = std.f64.clamp(o, least, 1.0) }
     if file.get(k.group(), "stroke-style") is .Some(t) { for (name, d) in DASHES { if t == name && (k == .Arrow || d != .Dotted) { s.dash = d } } }
     if file.get(k.group(), "alignment") is .Some(t) { for (name, a) in SIDES { if t == name { s.side = a } } }
     if file.get(k.group(), "filled") is .Some(t) { s.filled = t == "true" || t == "1" }
@@ -168,12 +168,15 @@ fn Styles.save(mut s: Styles) needs { shaula.Sys, std.sys.Stdio } {
     if !(s.changed.any { c => c }) { return }
     let path = styles_path()
     let _ = try shaula.make_dirs(shaula.parent(path), 0o700)
-    let held = shaula.lock_file("$path.lock")
+    let .Some(fd) = shaula.lock_file("$path.lock") else {
+        std.sys.Stdio.eprintln("shaula-preview could not lock tool defaults")
+        return
+    }
     let file = shaula.Ini.load(path) ?? shaula.Ini.new()
     file.set("meta", "version", "1")
     for i in 0u64..8 { if s.changed[i] { KINDS[i].write(mut file, s.all[i]) } }
     if (try file.save(path)) is .Err(_) { std.sys.Stdio.eprintln("shaula-preview could not save tool defaults") } else { s.changed = Vec.filled(8, false) }
-    if move held is .Some(fd) { std.sys.close_quiet(move fd) }
+    std.sys.close_quiet(move fd)
 }
 
 fn parse_color(t: str) -> Option<Color> {

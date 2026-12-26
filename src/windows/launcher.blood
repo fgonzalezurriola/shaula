@@ -26,12 +26,15 @@ pub fn run() -> u8 needs { shaula.Sys, ui.Gtk, std.Unsafe } {
     let .Some(desk) = ui.open_desk<Act>() else { return 45 }
     let .Some(app) = desk.only("dev.shaula.launcher", .Show) else { return 0 }
     let (window, status) = build(mut desk, app)
+    let pending = false
     loop {
         let (act, _) = desk.next()
         match act {
             .Show => ui.Gtk.window_present(window)
             .Leave => break 0
             .Pick(i) => {
+                if pending { continue }
+                pending = true
                 // The compositor must drop this window before a capture sees it.
                 window.show(false)
                 desk.after(150, .Go(i))
@@ -41,6 +44,7 @@ pub fn run() -> u8 needs { shaula.Sys, ui.Gtk, std.Unsafe } {
                 let argv: Vec<str> = if e.run.is_empty() { ["xdg-open", ISSUES] } else { [program.clone()] }
                 for word in e.run.split(" ") { if !word.is_empty() { argv.push(word.clone()) } }
                 if shaula.launch(argv, []) { break 0 }
+                pending = false
                 ui.Gtk.label_text(status, ui.z("Could not start ${argv[0]}."))
                 status.show(true)
                 window.show(true)

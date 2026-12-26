@@ -202,13 +202,21 @@ priv fn one_type(sig: str, at: u64) -> u64 fails { Lost } {
     if at >= sig.len() { fail bad() }
     let c = sig.byte(at)
     if c == 'a' { return 1 + one_type(sig, at + 1)? }
+    if c == ')' || c == '}' { fail bad() }
     if c != '(' && c != '{' { return 1 }
+    let close = if c == '(' { ')' } else { '}' }
     let depth: u64 = 0
     for i in at..sig.len() {
         let b = sig.byte(i)
         if b == '(' || b == '{' { depth += 1 }
-        if b == ')' || b == '}' { depth -= 1 }
-        if depth == 0 { return i + 1 - at }
+        if b == ')' || b == '}' {
+            if depth == 0 { fail bad() }
+            depth -= 1
+            if depth == 0 {
+                if b != close || i == at + 1 { fail bad() }
+                return i + 1 - at
+            }
+        }
     }
     fail bad()
 }
@@ -240,9 +248,11 @@ priv fn Reader.value(mut r: Reader, sig: str, depth: u64) -> Val fails { Lost } 
         'v' => {
             let n = r.byte()?.to_u64()
             let inner = r.text(n)?
+            if one_type(inner, 0)? != inner.len() { fail bad() }
             .Variant([r.value(inner, depth + 1)?])
         }
         'a' => {
+            if sig.len() < 2 { fail bad() }
             let item = sig[1..].clone()
             let size = r.u32()?.to_u64()
             r.align(alignment(item))
@@ -250,10 +260,19 @@ priv fn Reader.value(mut r: Reader, sig: str, depth: u64) -> Val fails { Lost } 
             let end = r.at + size
             let items: Vec<Val> = []
             while r.at < end { items.push(r.value(item, depth + 1)?) }
+            if r.at != end { fail bad() }
             .List(item, items)
         }
-        '(' => { r.align(8); .Tuple(r.values(sig[1..sig.len() - 1].clone(), depth + 1)?) }
-        '{' => { r.align(8); .Entry(r.values(sig[1..sig.len() - 1].clone(), depth + 1)?) }
+        '(' => {
+            if sig.len() < 3 { fail bad() }
+            r.align(8)
+            .Tuple(r.values(sig[1..sig.len() - 1].clone(), depth + 1)?)
+        }
+        '{' => {
+            if sig.len() < 3 { fail bad() }
+            r.align(8)
+            .Entry(r.values(sig[1..sig.len() - 1].clone(), depth + 1)?)
+        }
         _ => fail bad()
     }
 }

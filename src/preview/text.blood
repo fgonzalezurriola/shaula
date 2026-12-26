@@ -9,6 +9,12 @@ fn App.write_at(mut a: App, p: Spot, text: str, mark: Option<u64>) needs { ui.Gt
     ui.Gtk.text_view_tabs(view, false)
     let buffer = ui.Gtk.text_view_buffer(view)
     ui.Gtk.buffer_set(buffer, std.bytes.of_str(text), text.len().to_i32())
+    if !text.is_empty() {
+        let iter = ui.Gtk.alloc0(128)
+        ui.Gtk.buffer_end(buffer, iter)
+        ui.Gtk.buffer_place(buffer, iter)
+        ui.Gtk.free(iter)
+    }
     a.desk.on(buffer, c"changed", .Typed)
     let _ = a.desk.changed(buffer, c"notify::cursor-position", .Typed)
     ui.Gtk.overlay_add(a.layers, view)

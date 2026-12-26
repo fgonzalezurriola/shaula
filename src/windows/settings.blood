@@ -53,6 +53,7 @@ struct App {
     broken: ui.Obj
     scroller: ui.Obj
     status: ui.Obj
+    save_btn: ui.Obj
     path: Option<str>
     config: shaula.Config
     form: Form
@@ -146,6 +147,14 @@ priv fn App.save(mut a: App) needs { shaula.Sys, ui.Gtk } {
         return
     }
     let next = a.form.read(a.config)
+    if !shaula.valid_folder(next.save_folder) || next.save_folder.len() > 4095 {
+        a.say("ERR_CLI_USAGE: the screenshot folder must be an absolute path or start with ~/.", true)
+        return
+    }
+    if !shaula.valid_template(next.filename_template) {
+        a.say("ERR_CLI_USAGE: filename template is invalid.", true)
+        return
+    }
     if !next.valid() {
         a.say("ERR_CLI_USAGE: a capture that skips the preview must be copied or saved.", true)
         return
@@ -184,18 +193,21 @@ priv fn App.ask_reset(mut a: App) needs { ui.Gtk } {
     ui.Gtk.window_present(d)
 }
 
-/// `save_config` keeps a copy of a file it cannot read before replacing it.
+/// Backs up any existing file and writes clean defaults.
 priv fn App.reset(mut a: App) needs { shaula.Sys, ui.Gtk } {
     let .Some(path) = a.path else { return }
-    let fresh = shaula.Config.new()
-    if (try shaula.save_config(path, fresh)) is .Err(e) {
-        a.say("${e.code}: ${e.message}", true)
-        return
+    let fresh = match (try shaula.reset_config(path)) {
+        .Ok(c) => c
+        .Err(e) => {
+            a.say("${e.code}: ${e.message}", true)
+            return
+        }
     }
     a.config = fresh
     a.form.fill(a.config)
     a.broken.show(false)
     a.scroller.show(true)
+    a.save_btn.enable(true)
     a.say("Reset to defaults. Use Save to update the Niri rule.", false)
 }
 
@@ -426,7 +438,7 @@ priv fn build(gtk: ui.Obj, setup: bool, move desk: ui.Desk<Act>) -> App needs { 
     let footer = ui.row(16).class("settings-footer").margin(24, 16).with(status).with(buttons)
     ui.Gtk.window_child(w, ui.column(0).class("settings-root").with(broken).with(scroller).with(footer))
 
-    let a = App { desk: move desk, window: w, broken, scroller, status, path, config, form: move form, keys: move keys, widget: move widget }
+    let a = App { desk: move desk, window: w, broken, scroller, status, save_btn: save, path, config, form: move form, keys: move keys, widget: move widget }
     a.form.fill(a.config)
     a.show_keys()
     a.show_widget()

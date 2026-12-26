@@ -75,8 +75,13 @@ pub fn parse_outcome(text: str) -> Option<Outcome> {
             }
             let at = given_area(v, "geometry") ?? { return .None }
             let local = if child(v, "local_geometry").is_null() { at } else { given_area(v, "local_geometry") ?? { return .None } }
-            let surface = if child(v, "output").is_null() { at } else { given_area(v, "output") ?? { return .None } }
-            .Some(.Picked(Picked { action: a, at, local, surface, output: child(child(v, "output"), "name").as_str() }))
+            let out_node = child(v, "output")
+            let surface = if out_node.is_null() { at } else { given_area(v, "output") ?? { return .None } }
+            let name_node = child(out_node, "name")
+            let output: Option<str> = if name_node.is_null() { .None } else { .Some(name_node.as_str() ?? { return .None }) }
+            let aspect_node = child(v, "aspect")
+            let aspect = if aspect_node.is_null() { "Free" } else { aspect_node.as_str() ?? { return .None } }
+            .Some(.Picked(Picked { action: a, at, local, surface, output, aspect }))
         }
         "cancel" => {
             if action != "cancel" { return .None }

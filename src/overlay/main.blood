@@ -39,7 +39,7 @@ struct App {
     canvas: ui.Obj
     bar: Option<Bar>
     bar_at: Spot
-    background: Option<ui.Image>
+    background: Option<(ui.Image, u64, u64)>
     pick: Selection
     cursor: Cursor
     look: Option<Look> = .None
@@ -171,14 +171,13 @@ priv fn build(move l: Launch, move desk: ui.Desk<Act>) -> App needs { std.sys.Fs
 }
 
 /// The frozen frame, scaled by cairo only if it does not match the screen.
-priv fn background(path: str, size: Spot) -> Option<ui.Image> needs { std.sys.Fs, ui.Gtk } {
+priv fn background(path: str, size: Spot) -> Option<(ui.Image, u64, u64)> needs { std.sys.Fs, ui.Gtk } {
     if path.is_empty() { return .None }
     let data = std.sys.Fs.read(path) ?? { return .None }
-    let p = shaula.read_picture(data.view_of()) ?? { return .None }
-    if p.channels < 3 { return .None }
+    let p = (shaula.read_picture(data.view_of()) ?? { return .None }).coloured()
     let i = ui.image(p.w, p.h, p.channels, p.data.view_of())
     ui.Gtk.image_scale(i, p.w.to_f64() / size.x.to_f64(), p.h.to_f64() / size.y.to_f64())
-    .Some(i)
+    .Some((i, p.w, p.h))
 }
 
 priv fn toolbar(mut d: ui.Desk<Act>, layers: ui.Obj) -> Bar needs { ui.Gtk } {
@@ -211,7 +210,7 @@ const RIGHT: u32 = 0xff53
 const DOWN: u32 = 0xff54
 
 /// Everything `App.key` acts on, so no button or menu takes it first.
-const KEYS: [u32; 15] = [ESCAPE, RETURN, KP_ENTER, BACKSPACE, 0x6e, 0x4e, 0x71, 0x79, 0x59, LEFT, RIGHT, UP, DOWN, 0x63, 0x73]
+const KEYS: [u32; 17] = [ESCAPE, RETURN, KP_ENTER, BACKSPACE, 0x6e, 0x4e, 0x71, 0x79, 0x59, LEFT, RIGHT, UP, DOWN, 0x63, 0x43, 0x73, 0x53]
 
 priv fn App.take(mut a: App, act: Act, hit: ui.Hit) -> Option<shaula.Outcome> needs { ui.Gtk } {
     let x = hit.x.to_i32()
@@ -225,7 +224,13 @@ priv fn App.take(mut a: App, act: Act, hit: ui.Hit) -> Option<shaula.Outcome> ne
         .Move => {
             if hit.kind is .Leave { a.pick.leave() } else { let _ = a.pick.track(Spot { x, y }) }
         }
-        .Size => a.pick.resize(Spot { x: a.desk.w, y: a.desk.h })
+        .Size => {
+            let size = Spot { x: a.desk.w, y: a.desk.h }
+            a.pick.resize(size)
+            if a.background is .Some((i, w, h)) && size.x > 0 && size.y > 0 {
+                ui.Gtk.image_scale(i, w.to_f64() / size.x.to_f64(), h.to_f64() / size.y.to_f64())
+            }
+        }
         .Key => { if hit.kind is .KeyDown { return a.key(hit.n, hit.mods) } }
         .Confirm => { return a.chosen(.Capture) }
         .Cancel => { return .Some(a.cancelled()) }

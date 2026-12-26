@@ -73,7 +73,11 @@ fn capture(mut bus: shaula.Bus, picks: bool, output: str) -> u8 needs { shaula.S
 /// Moves the desktop's file to `output`. Desktops leave it in the user's
 /// Pictures only to hand it over; Shaula decides what is kept.
 fn take(uri: str, output: str) -> bool needs { shaula.Sys } {
-    let from = shaula.percent_decoded(uri.strip_prefix("file://") ?? { return false })
+    let raw = match (try uri.strip_prefix("file://localhost/")) {
+        .Ok(rest) => "/$rest"
+        .Err(_) => uri.strip_prefix("file://") ?? { return false }
+    }
+    let from = shaula.percent_decoded(raw)
     let to = shaula.absolute(output)
     if (try shaula.make_dirs(shaula.parent(to), 0o755)) is .Err(_) { return false }
     let data = std.sys.Fs.read(from) ?? { return false }

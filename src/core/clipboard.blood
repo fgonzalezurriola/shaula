@@ -30,19 +30,22 @@ pub fn clipboard_available() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Pr
 
 /// Offers `data` on the clipboard. wl-copy uses data-control, so it needs no
 /// focused window; it stays behind to serve the data and is left running.
-priv fn publish(mime: str, data: [u8]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoCopy } {
+priv fn publish(mime: str, data: [u8]) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoCopy } {
     if turned_off() { fail NoCopy.Unavailable }
     if var("SHAULA_CLIPBOARD_PROVIDER_BIN") is .Some(provider) {
         let input = std.bytes.Bytes.new()
         input.push_str("SHAULA-CLIPBOARD/1\nmime:$mime\nlength:${data.len}\n\n")
         input.push_bytes(data)
-        let limit = number("SHAULA_CLIPBOARD_READY_TIMEOUT_MS", 60000, 5000)
-        return match start_detached([provider.clone()], input.view_of(), "READY shaula-clipboard/1\n", std.num.max(limit, 1) * 1_000_000) {
+        let raw_limit = number("SHAULA_CLIPBOARD_READY_TIMEOUT_MS", 60000, 5000)
+        let limit = if raw_limit == 0 { 5000 } else { raw_limit }
+        return match start_detached([provider.clone()], input.view_of(), "READY shaula-clipboard/1\n", limit * 1_000_000) {
             .Ready => ()
             .Unavailable => fail NoCopy.Unavailable
             .Late => fail NoCopy.Timeout
             .WrongReply => fail NoCopy.ProtocolInvalid
-            .Exited => fail NoCopy.ProviderFailed
+            // Exit 35 is the detached provider's deterministic unavailable code.
+            .Exited(35) => fail NoCopy.Unavailable
+            .Exited(_) => fail NoCopy.ProviderFailed
             .Broken => fail NoCopy.IoFailed
         }
     }
@@ -51,14 +54,14 @@ priv fn publish(mime: str, data: [u8]) needs { std.sys.Env, std.sys.Fs, std.sys.
     if status != 0 { fail NoCopy.ProviderFailed }
 }
 
-pub fn copy_png(path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoCopy } {
+pub fn copy_png(path: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoCopy } {
     let bytes = std.sys.Fs.read(path) ?? { fail NoCopy.ReadFailed }
     if bytes.is_empty() { fail NoCopy.ReadFailed }
     if bytes.len() > MAX_PNG { fail NoCopy.TooLarge }
     publish("image/png", bytes.view_of())?
 }
 
-pub fn copy_text(text: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoCopy } {
+pub fn copy_text(text: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoCopy } {
     if text.is_empty() { fail NoCopy.InvalidArgument }
     if text.len() > MAX_TEXT { fail NoCopy.TooLarge }
     publish("text/plain;charset=utf-8", text)?
@@ -72,8 +75,9 @@ pub fn is_png(bytes: [u8]) -> bool { std.bytes.starts_with(bytes, PNG_MAGIC) }
 pub fn paste_png(to: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { NoCopy } {
     if turned_off() { fail NoCopy.Unavailable }
     let argv: Vec<str> = [helper("SHAULA_WL_PASTE_BIN", "wl-paste"), "--no-newline", "--type", "image/png"]
-    let .Ok(out) = (try std.sys.run_bytes(command(argv, []), MAX_PNG)) else { fail NoCopy.TooLarge }
+    let .Ok(out) = (try std.sys.run_bytes(command(argv, []), MAX_PNG)) else { fail NoCopy.IoFailed }
     if out.spawn is .Some(_) { fail NoCopy.Unavailable }
+    if out.truncated { fail NoCopy.TooLarge }
     // wl-paste exits nonzero when the selection offers no image/png.
     if exit_code(out.status) != 0 || !is_png(out.stdout.view_of()) { fail NoCopy.ReadFailed }
     try {

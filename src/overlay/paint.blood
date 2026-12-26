@@ -24,7 +24,7 @@ priv fn paint(p: ui.Pen, a: App) needs { ui.Gtk } {
     let b = a.pick.bounds
     let w = b.x.to_f64()
     let h = b.y.to_f64()
-    if a.background is .Some(i) { p.image(i) }
+    if a.background is .Some((i, _, _)) { p.image(i) }
     p.rgba(0.0, 0.0, 0.0, 0.42)
     let .Some(r) = a.pick.at else {
         p.rect(0.0, 0.0, w, h)

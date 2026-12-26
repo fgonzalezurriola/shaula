@@ -82,8 +82,10 @@ priv fn Told.json(t: Told) -> str {
 
 /// The size the settings ask for, within what the first screen can hold.
 priv fn window_size() -> (i32, i32) needs { std.sys.Env, ui.Gtk } {
-    let w = std.num.max(shaula.number("SHAULA_PREVIEW_WINDOW_WIDTH", 100_000, 1100).to_i32(), 900)
-    let h = std.num.max(shaula.number("SHAULA_PREVIEW_WINDOW_HEIGHT", 100_000, 720).to_i32(), 650)
+    let rw = shaula.number("SHAULA_PREVIEW_WINDOW_WIDTH", 100_000, 1100).to_i32()
+    let rh = shaula.number("SHAULA_PREVIEW_WINDOW_HEIGHT", 100_000, 720).to_i32()
+    let w = std.num.max(if rw == 0 { 1100 } else { rw }, 900)
+    let h = std.num.max(if rh == 0 { 720 } else { rh }, 650)
     let all = ui.screens()
     if all.is_empty() { return (w, h) }
     let (_, _, c) = all[0]

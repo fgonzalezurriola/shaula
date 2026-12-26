@@ -39,13 +39,14 @@ priv fn or_zero(n: str) -> str { if n == "null" { "0" } else { n.clone() } }
 priv fn output_row(v: std.json.Value, key: str, focus: Option<str>) -> str {
     let name = child(v, "name").as_str() ?? child(v, "id").as_str() ?? key.clone()
     let logical = child(v, "logical")
-    let place = if logical.is_object() { logical } else { v.clone() }
+    let geom = child(v, "geometry")
+    let place = if logical.is_object() { logical } else if geom.is_object() { geom } else { v.clone() }
     let w = whole(child(place, "width"))
     let h = whole(child(place, "height"))
     let at = if w == "null" || h == "null" { "null" } else {
         Obj.new().raw("x", or_zero(whole(child(place, "x")))).raw("y", or_zero(whole(child(place, "y")))).raw("width", w).raw("height", h).end()
     }
-    let scale = if child(v, "scale").is_number() { child(v, "scale") } else { child(logical, "scale") }
+    let scale = if child(v, "scale").is_number() { child(v, "scale") } else if child(v, "logical_scale").is_number() { child(v, "logical_scale") } else { child(logical, "scale") }
     Obj.new()
         .text("id", name)
         .text("name", name)

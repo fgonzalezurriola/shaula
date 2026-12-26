@@ -36,17 +36,34 @@ priv fn App.settle(mut a: App) needs { ui.Gtk, std.Unsafe } {
     if a.job == .Rub { a.erase() }
 }
 
+/// Creates a new temporary PNG with owner-only permissions (0600, O_EXCL).
+priv fn write_temp_png(bytes: [u8]) -> Option<str> needs { shaula.Sys } {
+    let dir = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    let base = std.sys.Clock.wall().ns
+    for n in 0i64..100 {
+        let file = "$dir/shaula-preview-${base + n}.png"
+        let .Ok(fd) = (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .CreateNew, 0o600)) else { continue }
+        let ok = (try std.sys.Fs.write_all(fd, bytes)) is .Ok(_)
+        std.sys.close_quiet(move fd)
+        if ok { return .Some(file) }
+        let _ = try std.sys.Fs.remove(file)
+        return .None
+    }
+    .None
+}
+
 /// Puts the image on the clipboard as a PNG.
 fn App.copy_out(mut a: App) needs { shaula.Sys, std.sys.Stdio, ui.Gtk, std.Unsafe } {
     a.settle()
     a.told.last = "copy"
     a.told.copied = false
     let own = a.original()
-    let file = if own is .Some(path) { path.clone() } else { "${std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"}/shaula-preview-${std.sys.Clock.wall().ns}.png" }
-    // Only this user may read it, unlike a screenshot saved on purpose.
-    if own is .None && (try std.sys.Fs.write(file, a.page.png())) is .Err(_) {
-        a.failed("copy render", "Could not copy screenshot", "could not write $file")
-        return
+    let file = match own {
+        .Some(path) => path.clone()
+        .None => write_temp_png(a.page.png()) ?? {
+            a.failed("copy render", "Could not copy screenshot", "could not write temporary PNG")
+            return
+        }
     }
     match (try shaula.copy_png(file)) {
         .Ok(_) => {
@@ -122,15 +139,33 @@ fn App.save(mut a: App) needs { shaula.Sys, std.sys.Stdio, ui.Gtk, std.Unsafe } 
 /// file over itself. The window closes even when that fails.
 fn App.finish(mut a: App) needs { shaula.Sys, std.sys.Stdio, ui.Gtk, std.Unsafe } {
     a.told.copied = false
-    if is_temporary(a.path) { a.save() } else if a.save_to(as_png(a.path)) { a.say_saved() }
-    a.done = true
-    if !copies_too() { return }
-    a.told.last = "copy"
-    if !a.told.is_saved { return }
-    match (try shaula.copy_png(a.path)) {
-        .Ok(_) => a.told.copied = true
-        .Err(why) => a.failed("copy", "Could not copy screenshot", why.token())
+    a.told.notified = false
+    let copy = copies_too()
+    if is_temporary(a.path) {
+        let path = try { new_path()? } catch {
+            shaula.Refused { message, .. } => {
+                a.told.last = if copy { "copy" } else { "save" }
+                a.told.is_saved = false
+                a.failed("accept save target", "Could not save screenshot", message)
+                a.done = true
+                return
+            }
+        }
+        let _ = a.save_to(path)
+    } else {
+        let _ = a.save_to(as_png(a.path))
     }
+    a.done = true
+    if copy {
+        a.told.last = "copy"
+        if a.told.is_saved {
+            match (try shaula.copy_png(a.path)) {
+                .Ok(_) => a.told.copied = true
+                .Err(why) => a.failed("copy", "Could not copy screenshot", why.token())
+            }
+        }
+    }
+    if a.told.is_saved && (a.told.copied || !copy || !a.told.notified) { a.say_saved() }
 }
 
 /// Whether accepting also copies.
@@ -185,7 +220,7 @@ priv fn clipboard(args: Vec<str>) -> Option<Vec<u8>> needs { shaula.Sys } {
     let cmd = shaula.command(argv, [])
     std.sys.timeout(mut cmd, 3_000_000_000)
     let .Ok(out) = (try std.sys.run_bytes(cmd, MAX_PASTE)) else { return .None }
-    if out.spawn is .Some(_) || out.timed_out || !(out.status is .Code(0)) { return .None }
+    if out.spawn is .Some(_) || out.timed_out || out.truncated || !(out.status is .Code(0)) { return .None }
     .Some(out.stdout.view_of().to_vec())
 }
 
