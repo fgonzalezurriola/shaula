@@ -54,6 +54,12 @@ coding rules.
 - Run `blood check` before parallel builds on a new `.blood` folder. Meson does
   it through the `check` target. Without it, parallel builds fail with "source
   was superseded by a newer owner".
+- Two programs hold everything: `shaula` (CLI, shortcut provider, portal
+  helper; no GTK) and `shaula-preview` (Preview, overlay, Settings, launcher).
+  The seven installed names are hard links, and each program looks at the name
+  it was started with. Copy or package them with the links kept, or the size
+  goes from 2.4 MB to 8.5 MB.
+- Release builds use `--opt=s`.
 - Preview keeps the scaled screenshot between frames and draws toolbar icons
   when their group first appears.
 - Compared with C in a nested Niri: 107 CLI cases, the overlay and its protocol
@@ -266,9 +272,10 @@ commands exercise the current checkout and not an older installation.
 
 `spec/architecture.md` lists the packages and what each module owns, and
 `spec/blood-implementation.md` has the rules for writing them. In short:
-`src/core` is the library without windows or foreign code, `src/cli` and
-`src/tools` are the programs without a window, `src/ui` is the only binding to
-GTK, and `src/overlay`, `src/windows`, and `src/preview` are the windows.
+`src/core` is the library without windows or foreign code, `src/cli` is
+`shaula` with the shortcut provider and the portal helper, `src/tools` is for QA
+only, `src/ui` is the only binding to GTK, and `src/overlay`, `src/windows`, and
+`src/preview` are the windows, built together as `shaula-preview`.
 
 The generic shortcut module is shared by Settings, `shaula setup`, and explicit
 `shaula shortcuts` commands. It prefers a verified XDG GlobalShortcuts portal

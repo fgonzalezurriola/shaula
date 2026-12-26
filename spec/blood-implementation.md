@@ -6,10 +6,13 @@ the project uses Blood and what it costs.
 
 ## Build and runtime
 
-- `workspace.blood` pins the toolchain. Blood compiles and links; Meson installs
-  the files and runs the contract scripts.
-- Release builds target every x86-64 and AArch64 processor through `BLOOD_CPU`.
-  Blood's default needs AVX2.
+- `workspace.blood` pins the toolchain. Blood compiles and links two multi-call
+  binaries (`shaula` for CLI/provider/portal-screenshot with no GTK, and
+  `shaula-preview` for Preview/Overlay/Settings/Launcher with GTK 4), hardlinked
+  to all seven manifest names; Meson installs the files and runs the contract
+  scripts.
+- Release builds use `--release --opt=s --lto=full` and target every x86-64 and
+  AArch64 processor through `BLOOD_CPU`. Blood's default needs AVX2.
 - Shaula remains a set of short-lived programs. Do not add a resident daemon
   without a new architectural decision.
 - Programs are started with an argument list. Public behavior never depends on a

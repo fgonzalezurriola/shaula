@@ -203,6 +203,27 @@ install_file() {
   [ "$report" -eq 0 ] || status installed "$destination"
 }
 
+install_bin() {
+  source="$1"
+  destination="$2"
+  root="$3"
+  mkdir -p "$(dirname "$destination")"
+  for anchor in shaula shaula-preview; do
+    anchor_src="${root}/bin/${anchor}"
+    anchor_dst="${XDG_BIN_HOME}/${anchor}"
+    if [ "$source" != "$anchor_src" ] && [ -f "$anchor_dst" ] && [ "$source" -ef "$anchor_src" ]; then
+      if [ -f "$destination" ] && [ "$destination" -ef "$anchor_dst" ]; then
+        status unchanged "$destination"
+        return 0
+      fi
+      ln -f "$anchor_dst" "$destination"
+      status installed "$destination"
+      return 0
+    fi
+  done
+  install_file "$source" "$destination" 0755 1
+}
+
 should_install_manifest_path() {
   relative="$1"
   case "$relative" in
@@ -229,8 +250,8 @@ install_payload() {
     report=1
     case "$relative" in
       bin/*)
-        destination="${XDG_BIN_HOME}/${relative#bin/}"
-        mode=0755
+        install_bin "$source" "${XDG_BIN_HOME}/${relative#bin/}" "$root"
+        continue
         ;;
       share/icons/hicolor/scalable/actions/*)
         destination="${XDG_DATA_HOME}/${relative#share/}"

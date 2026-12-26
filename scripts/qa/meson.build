@@ -8,6 +8,7 @@ test(
     build_root / 'shaula',
     build_root / 'shaula-fake-capture',
   ],
+  depends: [built['shaula'], built['shaula-fake-capture']],
   suite: ['contract'],
   timeout: 60,
 )

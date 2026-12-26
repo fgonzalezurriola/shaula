@@ -5,6 +5,12 @@ namespace shaula.preview
 /// it into ERR_PREVIEW_INPUT_INVALID), and 44 without a display
 /// (ERR_PREVIEW_UNAVAILABLE).
 pub fn main() -> u8 needs { shaula.Sys, std.sys.Stdio } {
+    match shaula.argv0_name() {
+        "shaula-overlay" => { return provide { ui.Gtk, shaula.overlay.Layer, std.Unsafe } { shaula.overlay.run() } }
+        "shaula-settings" => { return provide { ui.Gtk, std.Unsafe } { shaula.settings.run() } }
+        "shaula-launcher" => { return provide { ui.Gtk, std.Unsafe } { shaula.launcher.run() } }
+        _ => ()
+    }
     sweep()
     let args = std.os.args()
     let path = if !args.is_empty() { args[0].clone() } else { shaula.var("SHAULA_PREVIEW_PATH") ?? "" }

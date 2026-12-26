@@ -320,9 +320,12 @@ priv fn with(v: std.json.Value, key: str, value: std.json.Value) -> std.json.Val
     let done = false
     if v is .Object { keys, values } {
         for i in 0..keys.len() {
-            let same = keys[i] == key
-            out.push(keys[i], if same { value.clone() } else { values[i].clone() })
-            done = done || same
+            if keys[i] == key {
+                out.push(keys[i], value)
+                done = true
+            } else {
+                out.push(keys[i], values[i])
+            }
         }
     }
     if !done { out.push(key, value) }

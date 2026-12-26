@@ -342,15 +342,17 @@ the rules for writing them.
 | Package | Folder | Builds | May depend on |
 | --- | --- | --- | --- |
 | `shaula` | `src/core` | the shared library of everything without a window | the Blood standard library only |
-| `cli` | `src/cli` | `shaula` | `shaula` |
-| `tools` | `src/tools` | `shaula-portal-screenshot`, `shaula-shortcut-provider`, and `shaula-fake-capture` for QA | `shaula` |
+| `cli` | `src/cli` | `shaula`, also installed as `shaula-shortcut-provider` and `shaula-portal-screenshot` | `shaula` |
+| `tools` | `src/tools` | `shaula-fake-capture`, for QA only | `shaula` |
 | `ui` | `src/ui` | the only bindings to GTK, Pango, Cairo, and GDK Pixbuf | nothing |
-| `overlay` | `src/overlay` | `shaula-overlay` | `shaula`, `ui`, gtk4-layer-shell |
-| `windows` | `src/windows` | `shaula-launcher`, `shaula-settings` | `shaula`, `ui` |
-| `preview` | `src/preview` | `shaula-preview` | `shaula`, `ui` |
+| `overlay` | `src/overlay` | the overlay, part of `shaula-preview` | `shaula`, `ui`, gtk4-layer-shell |
+| `windows` | `src/windows` | the launcher and Settings, part of `shaula-preview` | `shaula`, `ui` |
+| `preview` | `src/preview` | `shaula-preview`, also installed as `shaula-overlay`, `shaula-launcher`, and `shaula-settings` | `shaula`, `ui`, `overlay`, `windows` |
 
-`shaula`, `shaula-portal-screenshot`, and `shaula-shortcut-provider` link only
-libc: they speak Wayland, D-Bus, PNG, and JSON themselves.
+Each program looks at the name it was started with, and the extra names are hard
+links. `shaula` links only libc and libm: it speaks Wayland, D-Bus, PNG, and
+JSON itself. Do not merge it with `shaula-preview`, or every command would load
+GTK.
 
 ### Runtime decisions (`src/core`)
 

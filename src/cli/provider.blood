@@ -250,7 +250,7 @@ fn Provider.heard(mut p: Provider, mut bus: shaula.Bus, m: shaula.Message) -> Op
 /// `shaula-shortcut-provider`: started at login or by `shaula shortcuts`. It
 /// ends with 0 when another one runs or on `Stop`, 63 when the desktop has no
 /// usable portal, 65 without a session bus and 67 with invalid preferences.
-pub fn main() -> u8 needs { shaula.Sys } {
+pub fn start_provider() -> u8 needs { shaula.Sys } {
     let p = Provider { wanted: shaula.default_triggers() }
     match (try shaula.triggers()) {
         .Ok(t) => { p.wanted = t.clone() }

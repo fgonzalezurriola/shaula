@@ -14,23 +14,26 @@ blood = find_program('blood', dirs: fs.expanduser('~/.blood/bin'))
 blood_flags = ['--dev']
 blood_env = []
 if get_option('buildtype') == 'release'
-  # Without full LTO, reading a PNG takes twice as long.
-  blood_flags = ['--release', '--lto=full']
+  # --opt=s with full LTO keeps PNG/canvas fast while cutting binary size ~26%.
+  blood_flags = ['--release', '--opt=s', '--lto=full']
   # Blood targets recent processors unless told otherwise. A release has to
   # start on every x86-64 and AArch64 machine.
   blood_env = ['BLOOD_CPU=' + (build_machine.cpu_family() == 'x86_64' ? 'x86-64' : 'generic')]
 endif
 
-# The programs find each other as neighbours, both here and once installed.
-# `release-manifest.txt` lists the same names.
+# Two multi-call binaries (non-GTK and GTK) with hardlinked helper names.
+# `shaula` links only libc/libm so short CLI commands never load GTK.
+# `release-manifest.txt` lists all seven names.
 programs = {
   'shaula': 'shaula.cli.main',
-  'shaula-overlay': 'shaula.overlay.main',
   'shaula-preview': 'shaula.preview.main',
-  'shaula-settings': 'shaula.settings.main',
-  'shaula-launcher': 'shaula.launcher.main',
-  'shaula-shortcut-provider': 'shaula.provider.main',
-  'shaula-portal-screenshot': 'shaula.screenshot.main',
+}
+program_links = {
+  'shaula-shortcut-provider': 'shaula',
+  'shaula-portal-screenshot': 'shaula',
+  'shaula-overlay': 'shaula-preview',
+  'shaula-settings': 'shaula-preview',
+  'shaula-launcher': 'shaula-preview',
 }
 # Only the contract scripts run it, in place of grim and the portal.
 qa_programs = {'shaula-fake-capture': 'shaula.fake.main'}
@@ -47,8 +50,9 @@ checked = custom_target(
   capture: true,
   build_always_stale: true,
 )
+built = {}
 foreach name, entry : programs + qa_programs
-  custom_target(
+  t = custom_target(
     name,
     output: name,
     command: [
@@ -56,13 +60,34 @@ foreach name, entry : programs + qa_programs
       blood, 'build', blood_flags, entry, '-o', build_root / name,
     ],
     depends: checked,
-    build_by_default: true,
+    build_by_default: name in programs,
     build_always_stale: true,
     install: name in programs,
     install_dir: get_option('bindir'),
     install_mode: 'rwxr-xr-x',
   )
+  built += {name: t}
 endforeach
+ln_program = find_program('ln')
+foreach link_name, target_name : program_links
+  custom_target(
+    link_name,
+    output: link_name,
+    command: [ln_program, '-f', build_root / target_name, build_root / link_name],
+    depends: built[target_name],
+    build_by_default: true,
+    build_always_stale: true,
+  )
+endforeach
+meson.add_install_script(
+  'sh', '-c',
+  'bindir="${MESON_INSTALL_DESTDIR_PREFIX}/' + get_option('bindir') + '"; ' +
+  'ln -f "$bindir/shaula" "$bindir/shaula-shortcut-provider"; ' +
+  'ln -f "$bindir/shaula" "$bindir/shaula-portal-screenshot"; ' +
+  'ln -f "$bindir/shaula-preview" "$bindir/shaula-overlay"; ' +
+  'ln -f "$bindir/shaula-preview" "$bindir/shaula-settings"; ' +
+  'ln -f "$bindir/shaula-preview" "$bindir/shaula-launcher"',
+)
 
 datadir = get_option('datadir')
 install_data('data/shaula.desktop', install_dir: datadir / 'applications')

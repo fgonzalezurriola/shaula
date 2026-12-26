@@ -1,6 +1,6 @@
 # Preview UI Contract
 
-This document owns preview toolbar layout, overflow, startup readiness, and selection-chrome constraints.
+This document owns preview toolbar layout, startup readiness, and selection-chrome constraints.
 
 ## Stable Metadata Width
 
@@ -12,20 +12,15 @@ Preview metadata that changes during interaction must reserve stable width.
 
 ## Toolbar Packing
 
-Primary preview actions are packed at the headerbar start rather than installed as a centered title widget. This leaves left-side room for tools before they overflow into the More menu.
-
-Overflow decisions use the measured gap between the toolbar start and the right-side metadata group. Do not use the full headerbar width: that can reveal secondary buttons too early and temporarily overlap color, dimension, and zoom labels.
+Primary preview actions are packed at the headerbar start rather than installed as a centered title widget. Every tool is always visible: the window cannot get narrower than the full toolbar, so no tool moves to the More menu.
 
 Contextual Select actions and tool property controls live in floating canvas HUDs. Changing tools, selecting annotations, or selecting regions must not change the preview window's natural titlebar width or ask Niri to resize a floating preview.
 
-## Stable Overflow Width
+## Stable Toolbar Width
 
 The toolbar action group keeps a stable requested width.
 
-- Hiding or revealing buttons must not change the headerbar natural width.
 - Tool changes must not resize the floating preview.
-- The pre-present overflow pass uses the intended default window width.
-- Post-present resize handling may use measured headerbar-to-metadata bounds only after GTK has produced a sane allocation.
 
 Supported preview size presets:
 
@@ -33,7 +28,7 @@ Supported preview size presets:
 - 1100x720
 - 1400x900
 
-The 900x600 preset is expected to fit the complete primary toolbar. Overflow thresholds must be based on measured compact button widths, not conservative titlebar estimates.
+The 900x600 preset is expected to fit the complete primary toolbar.
 
 ## Startup Readiness
 
@@ -44,8 +39,7 @@ The preview is presented only after its initial visual state is complete:
 3. Reserve metadata widths.
 4. Resolve the configured/default window size.
 5. Compute the initial fit zoom.
-6. Apply the initial overflow layout.
-7. Call `gtk_window_present()`.
+6. Call `gtk_window_present()`.
 
 After presentation, toolbar updates may change sensitivity, active state, or menu state. They must not add new primary toolbar buttons or expand the titlebar natural width.
 

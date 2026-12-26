@@ -45,16 +45,6 @@ struct App {
     look: Option<Look> = .None
 }
 
-/// Prints one JSON outcome. Exits 0 for a choice or a cancel, and 36 with
-/// ERR_OVERLAY_UNAVAILABLE when the compositor cannot host the overlay.
-pub fn main() -> u8 needs { shaula.Sys, std.sys.Stdio } {
-    provide { ui.Gtk, Layer, std.Unsafe } {
-        // Cairo shows the first frame sooner than starting up GL or Vulkan.
-        let _ = ui.Gtk.setenv(ui.z("GSK_RENDERER"), ui.z("cairo"), false)
-        run()
-    }
-}
-
 priv fn say(o: shaula.Outcome) needs { std.sys.Stdio } { shaula.say("${o.json()}\n") }
 
 priv fn unavailable(why: str) -> u8 needs { std.sys.Stdio } {
@@ -62,7 +52,11 @@ priv fn unavailable(why: str) -> u8 needs { std.sys.Stdio } {
     36
 }
 
-priv fn run() -> u8 needs { shaula.Sys, std.sys.Stdio, ui.Gtk, Layer, std.Unsafe } {
+/// Prints one JSON outcome. Exits 0 for a choice or a cancel, and 36 with
+/// ERR_OVERLAY_UNAVAILABLE when the compositor cannot host the overlay.
+pub fn run() -> u8 needs { shaula.Sys, std.sys.Stdio, ui.Gtk, Layer, std.Unsafe } {
+    // Cairo shows the first frame sooner than starting up GL or Vulkan.
+    let _ = ui.Gtk.setenv(ui.z("GSK_RENDERER"), ui.z("cairo"), false)
     if shaula.var("SHAULA_OVERLAY_HELPER_FORCE_UNAVAILABLE") is .Some(_) { return unavailable("forced unavailable") }
     if shaula.var("SHAULA_OVERLAY_HELPER_FORCE_TIMEOUT") is .Some(_) {
         std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000_000 })

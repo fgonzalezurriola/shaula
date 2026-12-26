@@ -404,4 +404,4 @@ Custom HUD icons read the active GTK foreground from the style context.
 
 Toolbar and overflow icons use both GTK `:hover` and a `shaula-stable-hover` CSS class driven by pointer enter/leave. GTK may drop pseudo-hover state during keyboard input or capture grabs; the stable class keeps the visible hover capturable while the pointer remains over the button. Tooltips remain normal transient GTK popups.
 
-Toolbar overflow must not use a permanent frame tick. Initial measurement uses a one-shot tick, and later updates come from `notify::width`. A continuous tick keeps `shaula-preview` active at idle.
+The toolbar must not use a permanent frame tick. A continuous tick keeps `shaula-preview` active at idle.

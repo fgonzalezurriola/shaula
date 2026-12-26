@@ -62,11 +62,7 @@ struct App {
 
 /// The Settings window. `--setup` only changes its title. Exits 45 without a
 /// display.
-pub fn main() -> u8 needs { shaula.Sys } {
-    provide { ui.Gtk, std.Unsafe } { run() }
-}
-
-priv fn run() -> u8 needs { shaula.Sys, ui.Gtk, std.Unsafe } {
+pub fn run() -> u8 needs { shaula.Sys, ui.Gtk, std.Unsafe } {
     let args = std.os.args()
     let .Some(desk) = ui.open_desk<Act>() else { return 45 }
     let .Some(gtk) = desk.only("dev.shaula.settings", .Show) else { return 0 }

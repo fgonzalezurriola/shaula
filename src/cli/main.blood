@@ -79,6 +79,11 @@ fn print(command: str, rest: Vec<str>, text: str) needs { std.sys.Stdio } fails 
 }
 
 pub fn main() -> u8 needs { Host } {
+    match shaula.argv0_name() {
+        "shaula-shortcut-provider" => { return shaula.provider.start_provider() }
+        "shaula-portal-screenshot" => { return shaula.screenshot.run() }
+        _ => ()
+    }
     // First of all: everything after this must see the desktop session, also
     // from an SSH login or an agent's shell.
     let session = shaula.session()

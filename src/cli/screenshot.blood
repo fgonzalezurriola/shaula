@@ -5,7 +5,7 @@ namespace shaula.screenshot
 /// answer, and `shaula capture` maps it: 0 done, 2 wrong usage, 23
 /// ERR_IPC_TIMEOUT, 30 ERR_CAPTURE_BACKEND_UNAVAILABLE, 33
 /// ERR_SELECTION_CANCELLED, 99 ERR_UNKNOWN_UNMAPPED.
-pub fn main() -> u8 needs { shaula.Sys, std.sys.Stdio } {
+pub fn run() -> u8 needs { shaula.Sys, std.sys.Stdio } {
     let backend = ""
     let mode = ""
     let output = ""

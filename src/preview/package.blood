@@ -7,5 +7,7 @@ Package {
     deps: [
         Dep { name: "shaula" }
         Dep { name: "ui", allow_ffi: true }
+        Dep { name: "overlay", allow_ffi: true }
+        Dep { name: "windows", allow_ffi: true }
     ]
 }

@@ -1,6 +1,6 @@
 bin/shaula
-bin/shaula-overlay
 bin/shaula-preview
+bin/shaula-overlay
 bin/shaula-settings
 bin/shaula-launcher
 bin/shaula-shortcut-provider
