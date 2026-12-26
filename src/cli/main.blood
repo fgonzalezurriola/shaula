@@ -79,18 +79,24 @@ fn print(command: str, rest: Vec<str>, text: str) needs { std.sys.Stdio } fails 
 }
 
 pub fn main() -> u8 needs { Host } {
-    match shaula.argv0_name() {
-        "shaula-shortcut-provider" => { return shaula.provider.start_provider() }
-        "shaula-portal-screenshot" => { return shaula.screenshot.run() }
-        _ => ()
+    let who = shaula.argv0_name()
+    // Keep all three entry points under one Env provider so Blood does not
+    // duplicate D-Bus, Wayland, and process helpers per Env layer.
+    let session = if who == "shaula-shortcut-provider" || who == "shaula-portal-screenshot" {
+        shaula.Session { origin: .Inherited, vars: [] }
+    } else {
+        // First of all: everything after this must see the desktop session,
+        // also from an SSH login or an agent's shell.
+        shaula.session()
     }
-    // First of all: everything after this must see the desktop session, also
-    // from an SSH login or an agent's shell.
-    let session = shaula.session()
     provide { std.sys.Env.Overlay(session.patch()) } {
-        match (try dispatch(std.os.args(), session.origin)) {
-            .Ok(code) => code
-            .Err(s) => complain(s)
+        match who {
+            "shaula-shortcut-provider" => shaula.provider.start_provider()
+            "shaula-portal-screenshot" => shaula.screenshot.run()
+            _ => match (try dispatch(std.os.args(), session.origin)) {
+                .Ok(code) => code
+                .Err(s) => complain(s)
+            }
         }
     }
 }

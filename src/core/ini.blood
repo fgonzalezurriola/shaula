@@ -36,12 +36,38 @@ pub fn Ini.parse(text: str) -> Ini fails { std.Malformed } {
 /// written by earlier versions of Shaula still load.
 priv fn unescape(s: str) -> str {
     if !s.contains("\\") { return s.clone() }
-    s.replace("\\\\", "\0").replace("\\n", "\n").replace("\\t", "\t").replace("\\s", " ").replace("\\r", "\r").replace("\0", "\\")
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '\\' && i + 1 < s.len() {
+            let b: Option<u8> = match s.byte(i + 1) {
+                '\\' => .Some('\\')
+                'n' => .Some('\n')
+                't' => .Some('\t')
+                's' => .Some(' ')
+                'r' => .Some('\r')
+                _ => .None
+            }
+            if b is .Some(c) { out.push_byte(c); i += 2; continue }
+        }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    out.to_str() ?? s.clone()
 }
 
 priv fn escape(s: str) -> str {
-    let t = s.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")
-    if t.starts_with(" ") { "\\s${t[1..]}" } else { t }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if i == 0 && c == ' ' { out.push_str("\\s") }
+        else if c == '\\' { out.push_str("\\\\") }
+        else if c == '\n' { out.push_str("\\n") }
+        else if c == '\t' { out.push_str("\\t") }
+        else if c == '\r' { out.push_str("\\r") }
+        else { out.push_byte(c) }
+    }
+    out.to_str() ?? s.clone()
 }
 
 pub fn Ini.text(i: Ini) -> str {

@@ -439,6 +439,59 @@ priv fn v4_place(file: str, widgets: std.json.Value) -> std.json.Value needs { s
     with(widgets, "right", json_list(right))
 }
 
+priv fn push_indent(mut out: std.bytes.Bytes, depth: u64) {
+    for _ in 0..depth * 2 { out.push_byte(' ') }
+}
+
+/// Formats compact JSON from `Value.encode()` with 2-space indentation,
+/// avoiding std.json.format_pretty (~7.5 KB inlined per binary).
+priv fn pretty_json(compact: str) -> str {
+    let s = std.bytes.of_str(compact)
+    let out = std.bytes.Bytes.with_capacity(s.len() + 64)
+    let depth: u64 = 0
+    let in_str = false
+    let esc = false
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        if in_str {
+            out.push_byte(b)
+            if esc { esc = false } else if b == '\\' { esc = true } else if b == '"' { in_str = false }
+            i += 1
+            continue
+        }
+        if b == '"' {
+            in_str = true
+            out.push_byte(b)
+        } else if (b == '{' || b == '[') && i + 1 < s.len() && s[i + 1] == (if b == '{' { '}' } else { ']' }) {
+            out.push_byte(b)
+            out.push_byte(s[i + 1])
+            i += 1
+        } else if b == '{' || b == '[' {
+            out.push_byte(b)
+            depth += 1
+            out.push_byte('\n')
+            push_indent(mut out, depth)
+        } else if b == '}' || b == ']' {
+            if depth > 0 { depth -= 1 }
+            out.push_byte('\n')
+            push_indent(mut out, depth)
+            out.push_byte(b)
+        } else if b == ',' {
+            out.push_byte(',')
+            out.push_byte('\n')
+            push_indent(mut out, depth)
+        } else if b == ':' {
+            out.push_byte(':')
+            out.push_byte(' ')
+        } else if b != ' ' && b != '\t' && b != '\n' && b != '\r' {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    out.to_str() ?? compact.clone()
+}
+
 /// Writes the planned value when it differs from the file's. The user's file
 /// is not rewritten just to change its spacing.
 priv fn v4_store(name: str, plan: Option<std.json.Value>, dry: bool) -> bool needs { Sys } fails { NoWidget } {
@@ -446,7 +499,7 @@ priv fn v4_store(name: str, plan: Option<std.json.Value>, dry: bool) -> bool nee
     let path = std.path.join(v4_dir(), name)
     if parse_file(path)? == v { return false }
     if !dry {
-        let text = std.json.format_pretty(v.encode()) ?? { fail NoWidget.Io }
+        let text = pretty_json(v.encode())
         try { let _ = replace_file(path, "$text\n")? } catch { std.sys.IoError { .. } => fail NoWidget.Io }
     }
     true
@@ -472,20 +525,29 @@ priv fn v4_install(dry: bool) -> Widget needs { Sys } fails { NoWidget } {
     w
 }
 
+/// Removes a staging directory we created (flat: files only) without pulling in
+/// recursive tree traversal machinery.
+priv fn remove_flat_dir(dir: str) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let _ = try std.sys.Fs.remove(std.path.join(dir, e.name))
+    }
+    let _ = try std.sys.Fs.remove(dir)
+}
+
 /// The new files are complete in a directory of their own before they take
 /// the place of the old ones.
 priv fn v4_copy(source: str, to: str) needs { Sys } fails { std.sys.IoError } {
     let temporary = "$to.shaula-tmp.${std.sys.Process.pid()}"
-    let _ = try std.sys.Fs.remove_tree(temporary)
+    remove_flat_dir(temporary)
     make_dirs(temporary, 0o700)?
     let staged = try {
         for f in V4_FILES.split(" ") {
-            let _ = std.sys.Fs.copy_file(std.path.join(source, f), std.path.join(temporary, f))?
+            put_file(std.path.join(temporary, f), std.sys.Fs.read(std.path.join(source, f))?)?
         }
         put_file(std.path.join(temporary, ".shaula-managed"), "installed-by=shaula\n")?
     }
     if staged is .Err(e) {
-        let _ = try std.sys.Fs.remove_tree(temporary)
+        remove_flat_dir(temporary)
         fail e.clone()
     }
     let backup: Option<str> = if exists(to) {
@@ -495,7 +557,7 @@ priv fn v4_copy(source: str, to: str) needs { Sys } fails { std.sys.IoError } {
     } else { .None }
     if (try std.sys.Fs.rename(temporary, to)) is .Err(e) {
         if backup is .Some(b) { let _ = try std.sys.Fs.rename(b, to) }
-        let _ = try std.sys.Fs.remove_tree(temporary)
+        remove_flat_dir(temporary)
         fail e.clone()
     }
 }

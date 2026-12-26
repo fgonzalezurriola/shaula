@@ -36,15 +36,30 @@ pub fn backups_of(path: str) -> Vec<str> needs { std.sys.Fs } {
 pub fn put_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } { put_like(path, path, bytes)? }
 
 /// Writes the whole file atomically with explicit POSIX permission bits.
+/// Stages into a sibling temp file with O_EXCL and renames into place,
+/// avoiding std.sys.AtomicFile's ~7 KB inlined machinery per binary.
 pub fn put_file_mode(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let f = std.sys.AtomicFile.create(path, mode)?
-    match (try f.write_all(bytes)) {
-        .Ok(_) => std.sys.AtomicFile.commit(move f)?
-        .Err(e) => {
-            std.sys.AtomicFile.abort(move f)
-            fail e.clone()
+    let dir = parent(path)
+    let stem = base(path)
+    let pid = std.os.current_pid()
+    for n in 0..64 {
+        let tmp = std.path.join(dir, ".$stem.shaula-tmp-$pid-$n")
+        match move (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), .CreateNew, mode)) {
+            .Ok(file) => {
+                let written = try std.sys.Fs.write_all(file, bytes)
+                let closed = try std.sys.Fs.close(move file)
+                if written is .Err(e) { let _ = try std.sys.Fs.remove(tmp); fail e.clone() }
+                if closed is .Err(e) { let _ = try std.sys.Fs.remove(tmp); fail e.clone() }
+                if (try std.sys.Fs.rename(tmp, path)) is .Err(e) {
+                    let _ = try std.sys.Fs.remove(tmp)
+                    fail e.clone()
+                }
+                return
+            }
+            .Err(e) => if !(e.kind is .Exists) { fail e.clone() }
         }
     }
+    fail std.sys.IoError { kind: .Exists, path: path.clone() }
 }
 
 /// The same with the mode of `model`, so a backup is as private as its original.

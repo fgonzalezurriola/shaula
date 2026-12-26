@@ -28,53 +28,59 @@ protocols, and the look of the windows.
 
 ## Consequences
 
-Measured on the same machine. The first Blood version had seven separate
-programs built for speed (`--opt=3`). The current one has two, built for size.
+Measured in one session on the same machine. The first Blood version had seven
+separate programs built for speed (`--opt=3`). The current one has two
+multi-call binaries built for size (`--opt=s --lto=full`), after a review of
+every C source folder and a second pass on size.
 
 | | C | Blood, first | Blood, current |
 |---|---:|---:|---:|
-| Source lines without blanks and comments, tests apart | 33,176 | about 10,940 | about 10,950 |
+| Source lines without blanks and comments, tests apart | 33,176 | about 10,940 | 11,420 |
 | Test lines | 2,012 | 183 | 183 |
-| Installed programs | 0.93 MB | 5.97 MB | 2.43 MB |
-| Machine code in them (`.text`) | 0.54 MB | 5.11 MB | 1.92 MB |
-| Release archive | 0.46 MB | 3.11 MB | 1.35 MB |
+| Installed programs | 0.93 MB | 5.97 MB | 2.15 MB |
+| Machine code in them (`.text`) | 0.54 MB | 5.11 MB | 1.72 MB |
+| Release archive | 0.46 MB | 3.10 MB | 1.18 MB |
 | Shared libraries loaded by `shaula` | 25 | 2 (libc, libm) | 2 (libc, libm) |
-| Clean release build | 6.4 s | 23.1 s | 15.2 s |
-| Clean development build | 3.9 s | 4.3 s | 4.0 s |
-| Rebuild after a one-line change | 0.5 s | 3.5 s | 2.2 s |
-| `shaula --version`, median of 300 | 4.3 ms | 1.2 ms | 1.3 ms |
-| `shaula capabilities --json`, median of 300 | 5.2 ms | 1.7 ms | 1.8 ms |
-| Peak memory of `shaula --version` | 7.0 MB | 3.0 MB | 3.2 MB |
-| Full-screen capture, 2560x1440 | 285 ms | 211 ms | 210 ms |
-| Frozen area capture, 2560x1440 | 257 ms | 112 ms | 106 ms |
-| Overlay, first frame | 66 ms | 68 ms | 66 ms |
-| Launcher, first frame | 84 ms | 79 ms | 81 ms |
-| Settings, first frame | 237 ms | 206 ms | 208 ms |
-| Preview of 2540x1400, first frame | 225 ms | 243 ms | 249 ms |
-| Preview of 2540x1400, private memory | 48 MB | 51 MB | 51 MB |
-| 120 pointer moves over that image, CPU time | 840 to 1,130 ms | 230 to 270 ms | 230 to 260 ms |
-| Frames drawn during those moves | 15 to 17 | 59 to 63 | 60 to 62 |
+| `shaula --version`, median of 300 | 5.6 ms | 1.2 ms | 1.3 ms |
+| `shaula capabilities --json`, median of 300 | 6.4 ms | 1.7 ms | 1.8 ms |
+| `shaula config show --json`, median of 300 | 5.7 ms | 1.5 ms | 1.4 ms |
+| Peak memory of `shaula --version` | 6.5 MB | 2.8 MB | 2.8 MB |
+| Full-screen capture, 2560x1440 | 310 ms | 232 ms | 214 ms |
+| Frozen area capture, 2560x1440 | 244 ms | 92 ms | 104 ms |
+| Overlay, first frame | 66 ms | 66 ms | 69 ms |
+| Launcher, first frame | 79 ms | 75 ms | 77 ms |
+| Settings, first frame | 231 ms | 233 ms | 211 ms |
+| Preview of 2540x1400, first frame | 259 ms | 274 ms | 272 ms |
+| Preview of 2540x1400, private memory | 45.5 MB | 48.2 MB | 48.1 MB |
+| 120 pointer moves over that image, CPU time | 590 to 630 ms | 130 to 160 ms | 150 to 160 ms |
+| Frames drawn during those moves | 10 | 24 to 27 | 23 to 24 |
 
-Ryzen 5 4600H, the three versions in random turns, or one after another for the
-builds. Windows and captures were timed in a nested Niri with software
-rendering, so compare the columns and do not read them as desktop figures.
-Clean builds leave out Blood's own standard library, which the first build on a
-machine compiles once, in 30 to 50 seconds.
+Ryzen 5 4600H, the versions measured in random turns in the same session.
+Windows and captures were timed in a nested Niri at 2560x1440 with software
+rendering, so compare the columns and do not read them as desktop figures. A
+clean release build takes about 12 s once Blood's own library is compiled, which
+takes 30 to 50 s the first time on a machine.
 
 ### Size
 
-- Each of the seven programs carried its own copy of the standard library, the
-  runtime, and Shaula's shared code. Now `shaula` also is the shortcut provider
-  and the portal helper, and `shaula-preview` also is the overlay, Settings, and
-  the launcher. Each looks at the name it was started with. The names are hard
-  links, and `shaula` still does not load GTK.
-- `--opt=s` makes each program about a quarter smaller. Captures and drawing
-  take the same time. Preview opens 2 to 6% later.
-- An empty Blood program is 40 KB. In `shaula`, 0.44 MB is Shaula's code, 0.32 MB
-  the standard library, and 0.14 MB the runtime. The C program gets the last two
-  from 16 MB of shared libraries that desktops already have.
-- That 0.44 MB is still twice the C code of the same three programs, 0.21 MB.
-  Why was not studied function by function.
+- Each of the seven first programs carried its own copy of the standard library,
+  the runtime, and Shaula's shared code. Two programs under seven names, built
+  with `--opt=s`, brought 5.97 MB down to 2.43 MB. `shaula` still does not load
+  GTK.
+- The second pass brought that to 2.15 MB. Most of it came from standard library
+  functions that a single call pulled in: reading and printing floats took 92 KB,
+  removing a directory tree 31 KB, replacing text 26 KB, and copying a file
+  19 KB. Small functions of our own do those jobs now. Sharing one event loop
+  between the four windows saved 29 KB, and one environment provider in `shaula`
+  20 KB.
+- In `shaula`, 0.40 MB is Shaula's code, 0.25 MB the standard library, and
+  0.15 MB the runtime. The C program gets the last two from 16 MB of shared
+  libraries that desktops already have.
+- That 0.40 MB is still twice the C code of the same three programs, 0.21 MB.
+  Two of every five calls in it release memory: each early return frees what is
+  alive at that point. Text values are 24 bytes and carry checks of their own.
+  Shaula also has its own D-Bus, Wayland, and PNG code, which C takes from
+  libraries.
 
 ### Speed
 
@@ -96,6 +102,8 @@ full toolbar. The tests cover less than the C ones did.
 - The compiler checks nothing at the border with GTK. The one serious bug found
   in the port was there: callbacks returned a one-byte `bool` where GTK reads
   four bytes, and text could not be typed in optimized builds.
+- The port was not exact at first. The review found 17 more differences with C,
+  most of them in rare cases. There may be others.
 
 ## Returning to C
 

@@ -58,12 +58,15 @@ coding rules.
   helper; no GTK) and `shaula-preview` (Preview, overlay, Settings, launcher).
   The seven installed names are hard links, and each program looks at the name
   it was started with. Copy or package them with the links kept, or the size
-  goes from 2.4 MB to 8.5 MB.
-- Release builds use `--opt=s`.
+  goes from 2.15 MB to 7.6 MB.
+- Release builds use `--opt=s`. ADR-0007 has where the size goes.
+- Every C source folder was compared with its Blood counterpart, and 17
+  differences were fixed.
 - Preview keeps the scaled screenshot between frames and draws toolbar icons
   when their group first appears.
-- Compared with C in a nested Niri: 107 CLI cases, the overlay and its protocol
-  output, launcher, Settings, and Preview tools.
+- Compared with C in a nested Niri: 107 CLI cases (106 identical, only the
+  install path in `setup --dry-run` differs), the overlay and its protocol
+  output, launcher, Settings, and Preview tools (all 13 scenes).
 - Not run: the CI and release workflows, the AArch64 build, GNOME, KDE, and
   daily use in a real session.
 

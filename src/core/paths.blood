@@ -70,8 +70,10 @@ pub fn uid() -> str needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text("/proc/self/status") ?? ""
     for line in text.lines() {
         if line.starts_with("Uid:") {
-            let ids = line.split_whitespace()
-            if ids.len() > 1 { return ids[1].clone() }
+            for part in line.split("\t") {
+                let s = part.trim()
+                if !s.is_empty() && s != "Uid:" { return s }
+            }
         }
     }
     ""

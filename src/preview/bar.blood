@@ -84,7 +84,7 @@ fn App.draw_faces(mut a: App) needs { shaula.Sys, ui.Gtk } {
             let css = "rgba(${byte_of(ink.r)},${byte_of(ink.g)},${byte_of(ink.b)},${ink.a})"
             let file = "${a.icons}/hicolor/scalable/actions/shaula-$name-symbolic.svg"
             let svg = std.sys.Fs.read_text(file) ?? ""
-            if !b.widget.svg(svg.replace("currentColor", css), 16) { ui.Gtk.icon_named(b.widget, ui.z("image-missing-symbolic")) }
+            if !b.widget.svg(shaula.replace_all(svg, "currentColor", css), 16) { ui.Gtk.icon_named(b.widget, ui.z("image-missing-symbolic")) }
         } else {
             ui.draw(b.widget, 28, 28) { p => b.face.draw(p, Color { r: ink.r.to_f64(), g: ink.g.to_f64(), b: ink.b.to_f64(), a: ink.a.to_f64() }) }
         }

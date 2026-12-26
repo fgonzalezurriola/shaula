@@ -102,7 +102,7 @@ fn Provider.answered(mut p: Provider, mut bus: shaula.Bus, status: u32, results:
             bus.watch("type='signal',sender='${shaula.PORTAL}',$rule")?
         }
         let rows = [shaula.Val.Tuple([.Str(shaula.ACTIONS[i]), shaula.dict([
-            ("description", .Str(TITLES[i])), ("preferred_trigger", .Str(std.text.ascii_upper_str(p.wanted[i])))
+            ("description", .Str(TITLES[i])), ("preferred_trigger", .Str(shaula.ascii_upper(p.wanted[i])))
         ])]) for i in 0..4]
         p.wait_for(.Bind, bus.request(KEYS, "BindShortcuts", [.Path(p.session.clone()), .List("(sa{sv})", rows), .Str("")], [])?)
         return

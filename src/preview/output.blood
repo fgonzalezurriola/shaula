@@ -301,7 +301,7 @@ priv fn App.paste_text(mut a: App, bytes: [u8]) needs { ui.Gtk } {
     }
     let mid = a.landing(1.0, 1.0).middle()
     let s = a.page.styles.of(.Words)
-    let m = Mark { id: 0, color: s.color, width: 0.0, shape: .Words(Words { at: mid, text: text.replace("\r\n", "\n"), size: s.width, side: s.side, sketch: s.sketch }) }
+    let m = Mark { id: 0, color: s.color, width: 0.0, shape: .Words(Words { at: mid, text: shaula.replace_all(text, "\r\n", "\n"), size: s.width, side: s.side, sketch: s.sketch }) }
     m.fit()
     m.move_by(mid.x - m.bounds.middle().x, mid.y - m.bounds.middle().y)
     let room = a.page.whole().inset(16.0 / a.view.zoom)

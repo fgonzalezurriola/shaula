@@ -1,0 +1,37 @@
+namespace shaula
+
+/// Reads a plain decimal number such as `2.5` or `-0.35`. There are no
+/// exponents: nothing Shaula writes has them. `std.num.parse_f64` and printing
+/// a float with `$f` read and write every number exactly, and their tables take
+/// 90 KB of the two programs for a few settings.
+pub fn parse_decimal(text: str) -> Option<f64> {
+    let b = std.bytes.of_str(text.trim())
+    let from: u64 = if b.len() > 0 && (b[0] == '-' || b[0] == '+') { 1 } else { 0 }
+    let whole: f64 = 0.0
+    let below: f64 = 1.0
+    let digits: u64 = 0
+    let dot = false
+    for c in b[from..] {
+        if c == '.' && !dot { dot = true; continue }
+        if !std.text.is_ascii_digit(c) { return .None }
+        // One division at the end keeps `0.35` the same number `0.35` is.
+        whole = whole * 10.0 + (c - '0').to_f64()
+        if dot { below *= 10.0 }
+        digits += 1
+    }
+    let n = whole / below
+    if digits == 0 || !std.f64.is_finite(n) { return .None }
+    .Some(if b[0] == '-' { -n } else { n })
+}
+
+/// A number that is not negative with up to six decimals: `2.5`, `3`.
+pub fn decimal(f: f64) -> str {
+    if !(f > 0.0) || f > 1.0e12 { return "0" }
+    let scaled = (f * 1_000_000.0 + 0.5).to_i64()
+    let rest = scaled % 1_000_000
+    if rest == 0 { return "${scaled / 1_000_000}" }
+    let tail = "${1_000_000 + rest}"
+    let end = tail.len()
+    while tail.byte(end - 1) == '0' { end -= 1 }
+    "${scaled / 1_000_000}.${tail[1..end]}"
+}

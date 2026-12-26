@@ -15,7 +15,7 @@ pub fn Family.token(f: Family) -> str {
 pub struct Compositor { pub family: Family, pub label: str }
 
 priv fn known_wayland(name: str) -> bool {
-    one_of(std.text.ascii_lower_str(name), "wayland gnome gnome-shell kde plasma sway hyprland river wayfire weston labwc cage dwl")
+    one_of(ascii_lower(name), "wayland gnome gnome-shell kde plasma sway hyprland river wayfire weston labwc cage dwl")
         || name.contains("wayland")
 }
 
@@ -29,7 +29,7 @@ pub fn compositor() -> Compositor needs { std.sys.Env } {
     if std.sys.Env.var("NIRI_SOCKET") is .Some(_) { return Compositor { family: .Niri, label: "niri" } }
     // Distributions put their own name first ("ubuntu:GNOME"), so the first
     // name Shaula knows wins and the first of all labels an unknown desktop.
-    let names = [n.trim().clone() for n in (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").replace(";", ":").split(":") if !n.trim().is_empty()]
+    let names = [n.trim().clone() for n in replace_all(std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "", ";", ":").split(":") if !n.trim().is_empty()]
     for n in names { if !(classify(n).family is .Unsupported) { return classify(n) } }
     if !names.is_empty() { return classify(names[0]) }
     if var("XDG_SESSION_DESKTOP") is .Some(name) { return classify(name) }
@@ -40,7 +40,7 @@ pub fn compositor() -> Compositor needs { std.sys.Env } {
 /// Whether the name alone says that grim and layer-shell work there. Only
 /// used when no compositor answers.
 priv fn Compositor.named_native(c: Compositor) -> bool {
-    c.family is .Niri || one_of(std.text.ascii_lower_str(c.label), "sway hyprland river wayfire labwc cage dwl")
+    c.family is .Niri || one_of(ascii_lower(c.label), "sway hyprland river wayfire labwc cage dwl")
 }
 
 /// How screenshots are taken.
@@ -166,7 +166,7 @@ priv fn focused_name(text: str) -> Option<str> {
 /// Asks the compositor's own tool, which knows about keyboard focus.
 priv fn focused_by_ipc(c: Compositor) -> Option<str> needs { std.sys.Env, std.sys.Process } {
     let argv: Vec<str> = if c.family is .Niri { ["niri", "msg", "-j", "focused-output"] } else {
-        match std.text.ascii_lower_str(c.label) {
+        match ascii_lower(c.label) {
             "sway" => ["swaymsg", "-t", "get_outputs", "-r"]
             "hyprland" => ["hyprctl", "monitors", "-j"]
             _ => []

@@ -12,12 +12,16 @@ priv fn niri_answer(what: str) -> Option<std.json.Value> needs { std.sys.Env, st
 /// A number as JSON, or `null`.
 priv fn whole(v: std.json.Value) -> str {
     if !v.is_number() { return "null" }
-    match v.as_i64() {
+    if v.as_i64() is .Some(n) { return "$n" }
+    let raw = v.encode()
+    let head = match (try raw.split_once(".")) {
+        .Ok(p) => p.before.clone()
+        .Err(_) => raw
+    }
+    let got: Option<i64> = try std.text.parse_i64(head)
+    match got {
         .Some(n) => "$n"
-        .None => match v.as_f64() {
-            .Some(f) => "${f.to_i64()}"
-            .None => "null"
-        }
+        .None => "null"
     }
 }
 
@@ -52,14 +56,13 @@ priv fn output_row(v: std.json.Value, key: str, focus: Option<str>) -> str {
         .text("name", name)
         .bool("focused", told(v, ["focused"]) ?? (focus == .Some(name)))
         .raw("geometry", at)
-        .raw("scale", if scale.is_number() { real(scale.as_f64() ?? 1.0) } else { "null" })
+        .raw("scale", if scale.is_number() { real_str(scale.encode()) } else { "null" })
         .end()
 }
 
 /// Scales always show as reals: `1.0`, not `1`.
-priv fn real(f: f64) -> str {
-    let s = "$f"
-    if s.contains(".") || s.contains("e") { s } else { "$s.0" }
+priv fn real_str(s: str) -> str {
+    if s.contains(".") || s.contains("e") || s.contains("E") { s.clone() } else { "$s.0" }
 }
 
 priv fn wayland_row(o: Output, focus: Option<str>) -> str {
@@ -68,7 +71,7 @@ priv fn wayland_row(o: Output, focus: Option<str>) -> str {
         .text("name", o.name)
         .bool("focused", focus == .Some(o.name.clone()))
         .raw("geometry", Obj.new().int("x", o.x.to_i64()).int("y", o.y.to_i64()).int("width", o.width.to_i64()).int("height", o.height.to_i64()).end())
-        .raw("scale", real(o.scale))
+        .raw("scale", real_str(decimal(o.scale)))
         .end()
 }
 

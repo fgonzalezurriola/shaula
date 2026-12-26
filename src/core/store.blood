@@ -139,7 +139,7 @@ pub fn valid_folder(folder: str) -> bool {
 pub fn valid_template(t: str) -> bool {
     if t.is_empty() || t.len() > 120 || t.starts_with(".") || t.ends_with(".") || t.ends_with(" ")
         || std.text.eq_ignore_ascii_case(t, ".png") || t.ends_with(".png") { return false }
-    let plain = t.replace("{datetime}", "x").replace("{date}", "x").replace("{time}", "x")
+    let plain = replace_all(replace_all(replace_all(t, "{datetime}", "x"), "{date}", "x"), "{time}", "x")
     !has_byte(plain, { c => c < 0x20 || c == '{' || c == '}' || c == '/' || c == '\\' || c == ':' || c == '"' })
 }
 
@@ -178,13 +178,31 @@ priv fn can_write(dir: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.remove(probe)) is .Ok(_)
 }
 
+priv fn push_digits(mut out: std.bytes.Bytes, n: i64, width: u64) {
+    let v = if n < 0 { 0 } else { n }
+    let div: i64 = 1
+    for _ in 1..width { div *= 10 }
+    for _ in 0..width {
+        out.push_byte('0' + ((v / div) % 10).to_u8())
+        div /= 10
+    }
+}
+
 /// `template` with its tokens replaced by the local time, and `.png`.
 pub fn save_name(template: str, now: std.time.DateTime) -> str fails { Refused } {
     let t = if template.is_empty() { DEFAULT_TEMPLATE } else { template.clone() }
     if !valid_template(t) { fail refused("ERR_OUTPUT_PATH_INVALID", "Filename template is invalid.") }
-    let date = std.time.format_civil(now, "%Y%m%d")
-    let time = std.time.format_civil(now, "%H%M%S")
-    t.replace("{datetime}", "$date-$time").replace("{date}", date).replace("{time}", time).concat(".png")
+    let d = std.bytes.Bytes.with_capacity(8)
+    push_digits(mut d, now.date.year.to_i64(), 4)
+    push_digits(mut d, now.date.month.to_i64(), 2)
+    push_digits(mut d, now.date.day.to_i64(), 2)
+    let date = d.to_str() ?? ""
+    let tm = std.bytes.Bytes.with_capacity(6)
+    push_digits(mut tm, now.time.hour.to_i64(), 2)
+    push_digits(mut tm, now.time.minute.to_i64(), 2)
+    push_digits(mut tm, now.time.second.to_i64(), 2)
+    let time = tm.to_str() ?? ""
+    replace_all(replace_all(replace_all(t, "{datetime}", "$date-$time"), "{date}", date), "{time}", time).concat(".png")
 }
 
 /// A path in `dir` that does not exist yet: the template's name, or the same
@@ -217,8 +235,16 @@ priv fn newest(dir: str, prefix: str, suffix: str) -> Vec<Kept> needs { std.sys.
         let .Ok(st) = (try std.sys.Fs.lstat(path)) else { continue }
         if st.kind is .File { out.push(Kept { path, at: st.modified.ns, size: st.len }) }
     }
-    // Names embed the time, so they order files the clock cannot tell apart.
-    out.sort_by { a, b => if a.at != b.at { b.at.cmp(a.at) } else { b.path.cmp(a.path) } }
+    // Insertion sort avoids pulling in Vec.sort_by for small caches; names break timestamp ties.
+    for i in 1..out.len() {
+        let j = i
+        while j > 0 {
+            let swap = out[j - 1].at < out[j].at || (out[j - 1].at == out[j].at && out[j - 1].path < out[j].path)
+            if !swap { break }
+            out.swap(j - 1, j)
+            j -= 1
+        }
+    }
     out
 }
 
@@ -242,13 +268,23 @@ pub fn recent_captures() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
 pub fn remember_capture(source: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let dir = recent_dir()
     if (try make_dirs(dir, 0o700)) is .Err(_) { return false }
+    let .Ok(bytes) = (try std.sys.Fs.read(source)) else { return false }
     let us = std.sys.Clock.wall().ns / 1000
     for n in 0..1000 {
         let to = std.path.join(dir, "capture-$us-$n.png")
-        if exists(to) { continue }
-        let copied = (try std.sys.Fs.copy_file_with(source, to, std.sys.CopyOptions { overwrite: .FailIfExists })) is .Ok(_)
-        let _ = recent_captures()
-        return copied
+        match move (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .CreateNew, 0o600)) {
+            .Ok(fd) => {
+                let written = try std.sys.Fs.write_all(fd, bytes.view_of())
+                let closed = try std.sys.Fs.close(move fd)
+                if written is .Err(_) || closed is .Err(_) {
+                    let _ = try std.sys.Fs.remove(to)
+                    return false
+                }
+                let _ = recent_captures()
+                return true
+            }
+            .Err(e) => if !(e.kind is .Exists) { return false }
+        }
     }
     false
 }

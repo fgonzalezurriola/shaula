@@ -26,6 +26,13 @@ the project uses Blood and what it costs.
 
 - `src/core` has no window and no foreign code. The CLI and the two helpers
   without a window depend on it alone, so they start without loading GTK.
+- All entry points of a program run under one `std.sys.Env` provider, and
+  `ui.Desk<A>` stays a thin layer over `ui.DeskCore`. Otherwise Blood compiles the
+  shared code once per provider or per window.
+- Look at what a standard library function costs before using it in one place
+  only: `$f` with a float adds 32 KB. Write it by hand only when that is a few
+  lines and keeps every guarantee callers rely on. `decimal.blood` has the
+  numbers.
 - `needs { … }` states what a function may touch. Pure logic (geometry, parsing,
   serialization, selection) needs nothing, and that is what unit tests cover.
 - Expected failures are typed. Public ones are `shaula.Refused` with a code from
@@ -54,6 +61,9 @@ the project uses Blood and what it costs.
 - Temporary captures live in the runtime directory and are removed when the
   operation fails.
 - The capture lock is released before Preview opens.
+- Private lock, state, history, INI, and preview temporary files are created
+  with `0600` file permissions (and `0700` parent directories where private) and
+  `O_EXCL` / `O_NOFOLLOW` where required.
 - User files are replaced in one step, after a backup.
 
 ## Images

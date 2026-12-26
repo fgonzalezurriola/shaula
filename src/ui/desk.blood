@@ -95,29 +95,32 @@ pub fn chord(key: u32, mods: u32) -> u64 { key.to_u64() | (mods.to_u64() << 32) 
 /// The key whatever else is held down.
 pub fn any(key: u32) -> u64 { chord(key, 0xffff_ffff) }
 
-struct Timer<A> { due: i64, act: A }
+priv enum Ready { None, Widget(u64, Hit), Resize, Timer(u64) }
 
-/// The event loop. A program names what each widget means with its own `A`,
-/// then takes one act at a time and stays an ordinary owned value in between.
-pub struct Desk<A> {
-    priv ring: u64
-    priv acts: Map<u64, A>
-    priv timers: Vec<Timer<A>>
-    priv canvas: Option<(Obj, A)>
-    /// The size of the watched widget when it last changed.
-    pub w: i32
-    pub h: i32
+/// Non-generic event-loop core shared by every `Desk<A>` instantiation, so
+/// GTK callback trampolines, timers, and polling are compiled once instead of
+/// once per window's action enum.
+priv struct DeskCore {
+    ring: u64
+    ptrs: Vec<u64>
+    dues: Vec<i64>
+    canvas: Option<Obj> = .None
+    w: i32 = 0
+    h: i32 = 0
 }
 
-/// `.None` when there is no display to open.
-pub fn open_desk<A>() -> Option<Desk<A>> needs { Gtk } {
+priv fn DeskCore.open() -> Option<DeskCore> needs { Gtk } {
     if !Gtk.init() { return .None }
-    .Some(Desk { ring: Gtk.alloc0(std.mem.size_of<Ring>()), acts: Map.new(), timers: [], canvas: .None, w: 0, h: 0 })
+    .Some(DeskCore { ring: Gtk.alloc0(std.mem.size_of<Ring>()), ptrs: [], dues: [] })
 }
 
-/// Makes this the only running copy of the program. When there is one already
-/// it is told to `act`, and `.None` means this one has nothing left to do.
-pub fn Desk.only<A>(mut d: Desk<A>, id: str, move act: A) -> Option<Obj> needs { Gtk } {
+priv fn DeskCore.slot(mut c: DeskCore, at: u64) -> (u64, bool) {
+    for i in 0..c.ptrs.len() { if c.ptrs[i] == at { return (i, true) } }
+    c.ptrs.push(at)
+    (c.ptrs.len() - 1, false)
+}
+
+priv fn DeskCore.only_app(c: DeskCore, id: str) -> Option<Obj> needs { Gtk } {
     let a = Gtk.app(z(id), 0)
     if !Gtk.app_register(a, 0, 0) { return .Some(a) }
     if Gtk.app_is_remote(a) {
@@ -125,13 +128,150 @@ pub fn Desk.only<A>(mut d: Desk<A>, id: str, move act: A) -> Option<Obj> needs {
         let _ = Gtk.bus_flush(Gtk.app_bus(a), 0, 0)
         return .None
     }
-    d.on(a, c"activate", move act)
+    let _ = Gtk.on_plain(a, c"activate", heard, c.ring, 0, 0)
+    .Some(a)
+}
+
+priv fn DeskCore.wire_plain(c: DeskCore, o: Obj, signal: std.ffi.CStr) needs { Gtk } {
+    let _ = Gtk.on_plain(o, signal, heard, c.ring, 0, 0)
+}
+
+priv fn DeskCore.wire_change(c: DeskCore, o: Obj, signal: std.ffi.CStr) needs { Gtk } {
+    let _ = Gtk.on_change(o, signal, heard_change, c.ring, 0, 0)
+}
+
+priv fn DeskCore.wire_answer(c: DeskCore, dialog: Obj) needs { Gtk } {
+    let _ = Gtk.on_answer(dialog, c"response", heard_answer, c.ring, 0, 0)
+}
+
+priv fn DeskCore.wire_close(c: DeskCore, window: Obj) needs { Gtk } {
+    let _ = Gtk.on_ask(window, c"close-request", heard_close, c.ring, 0, 0)
+}
+
+priv fn DeskCore.wire_drags(c: DeskCore, w: Obj) -> Obj needs { Gtk } {
+    let g = Gtk.drag()
+    let _ = Gtk.on_point(g, c"drag-begin", heard_begin, c.ring, 0, 0)
+    let _ = Gtk.on_point(g, c"drag-update", heard_update, c.ring, 0, 0)
+    let _ = Gtk.on_point(g, c"drag-end", heard_end, c.ring, 0, 0)
+    Gtk.control(w, g)
+    g
+}
+
+priv fn DeskCore.wire_moves(c: DeskCore, w: Obj) -> Obj needs { Gtk } {
+    let m = Gtk.motion()
+    let _ = Gtk.on_point(m, c"enter", heard_enter, c.ring, 0, 0)
+    let _ = Gtk.on_point(m, c"motion", heard_move, c.ring, 0, 0)
+    let _ = Gtk.on_plain(m, c"leave", heard_leave, c.ring, 0, 0)
+    Gtk.control(w, m)
+    m
+}
+
+priv fn DeskCore.wire_scrolls(c: DeskCore, w: Obj) -> Obj needs { Gtk } {
+    let s = Gtk.scroll(1)
+    let _ = Gtk.on_scroll(s, c"scroll", heard_scroll, c.ring, 0, 0)
+    Gtk.control(w, s)
+    s
+}
+
+priv fn DeskCore.wire_presses(c: DeskCore, w: Obj) -> Obj needs { Gtk } {
+    let g = Gtk.click()
+    let _ = Gtk.on_press(g, c"pressed", heard_press, c.ring, 0, 0)
+    Gtk.control(w, g)
+    g
+}
+
+priv fn DeskCore.wire_keys(c: DeskCore, w: Obj) -> Obj needs { Gtk } {
+    let k = Gtk.keys()
+    Gtk.phase(k, 1)
+    let _ = Gtk.on_key(k, c"key-pressed", heard_key, c.ring, 0, 0)
+    let _ = Gtk.on_key(k, c"key-released", heard_key_up, c.ring, 0, 0)
+    Gtk.control(w, k)
+    k
+}
+
+priv fn DeskCore.claim(c: DeskCore, chords: [u64]) needs { std.Unsafe } {
+    let n = std.num.min(chords.len(), 128)
+    let at: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(c.ring + KEYS)
+    for i in 0..n { at.write_at(i, chords[i]) }
+    let words: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(c.ring)
+    words.write_at(2, n)
+}
+
+priv fn DeskCore.busy(c: DeskCore) -> bool needs { std.Unsafe } {
+    let words: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(c.ring)
+    words.read_at(0) != words.read_at(1)
+}
+
+priv fn DeskCore.poll_ready(mut c: DeskCore) -> Ready needs { Gtk, std.Unsafe } {
+    let words: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(c.ring)
+    let slots: std.ffi.MutPtr<Hit> = std.ffi.MutPtr.from_raw(c.ring + SLOTS)
+    while c.busy() {
+        let head = words.read_at(0)
+        let hit = slots.read_at(head % 256)
+        words.write_at(0, head + 1)
+        for i in 0..c.ptrs.len() { if c.ptrs[i] == hit.from { return .Widget(i, hit) } }
+    }
+    if c.canvas is .Some(o) {
+        let w = Gtk.width(o)
+        let h = Gtk.height(o)
+        if w > 0 && h > 0 && (w != c.w || h != c.h) {
+            c.w = w
+            c.h = h
+            return .Resize
+        }
+    }
+    let now = Gtk.now_us()
+    for i in 0..c.dues.len() {
+        if c.dues[i] <= now {
+            let _ = try c.dues.remove(i)
+            return .Timer(i)
+        }
+    }
+    .None
+}
+
+priv fn DeskCore.next_ready(mut c: DeskCore) -> Ready needs { Gtk, std.Unsafe } {
+    loop {
+        let got = c.poll_ready()
+        if !(got is .None) { break got }
+        let _ = Gtk.iterate(0, true)
+    }
+}
+
+/// The event loop. A program names what each widget means with its own `A`,
+/// then takes one act at a time and stays an ordinary owned value in between.
+pub struct Desk<A> {
+    priv core: DeskCore
+    priv acts: Vec<A>
+    priv timer_acts: Vec<A>
+    priv canvas_act: Option<A>
+    /// The size of the watched widget when it last changed.
+    pub w: i32
+    pub h: i32
+}
+
+priv fn Desk.bind<A>(mut d: Desk<A>, at: u64, move act: A) {
+    let (i, existed) = d.core.slot(at)
+    if existed { d.acts[i] = act } else { d.acts.push(act) }
+}
+
+/// `.None` when there is no display to open.
+pub fn open_desk<A>() -> Option<Desk<A>> needs { Gtk } {
+    let .Some(core) = DeskCore.open() else { return .None }
+    .Some(Desk { core, acts: [], timer_acts: [], canvas_act: .None, w: 0, h: 0 })
+}
+
+/// Makes this the only running copy of the program. When there is one already
+/// it is told to `act`, and `.None` means this one has nothing left to do.
+pub fn Desk.only<A>(mut d: Desk<A>, id: str, move act: A) -> Option<Obj> needs { Gtk } {
+    let .Some(a) = d.core.only_app(id) else { return .None }
+    d.bind(a.at, move act)
     .Some(a)
 }
 
 pub fn Desk.on<A>(mut d: Desk<A>, o: Obj, signal: std.ffi.CStr, move act: A) needs { Gtk } {
-    d.acts.insert(o.at, act)
-    let _ = Gtk.on_plain(o, signal, heard, d.ring, 0, 0)
+    d.bind(o.at, move act)
+    d.core.wire_plain(o, signal)
 }
 
 pub fn Desk.click<A>(mut d: Desk<A>, o: Obj, move act: A) -> Obj needs { Gtk } {
@@ -141,129 +281,89 @@ pub fn Desk.click<A>(mut d: Desk<A>, o: Obj, move act: A) -> Obj needs { Gtk } {
 
 /// A property changed; `signal` is `notify::` and its name.
 pub fn Desk.changed<A>(mut d: Desk<A>, o: Obj, signal: std.ffi.CStr, move act: A) -> Obj needs { Gtk } {
-    d.acts.insert(o.at, act)
-    let _ = Gtk.on_change(o, signal, heard_change, d.ring, 0, 0)
+    d.bind(o.at, move act)
+    d.core.wire_change(o, signal)
     o
 }
 
 /// A dialog was answered: `n` of the hit is the answer, and `YES` accepts.
 pub fn Desk.answer<A>(mut d: Desk<A>, dialog: Obj, move act: A) needs { Gtk } {
-    d.acts.insert(dialog.at, act)
-    let _ = Gtk.on_answer(dialog, c"response", heard_answer, d.ring, 0, 0)
+    d.bind(dialog.at, move act)
+    d.core.wire_answer(dialog)
 }
 
 /// GTK_RESPONSE_ACCEPT, -3, as the hit carries it.
 pub const YES: u32 = 0xffff_fffd
 
 pub fn Desk.close<A>(mut d: Desk<A>, window: Obj, move act: A) needs { Gtk } {
-    d.acts.insert(window.at, act)
-    let _ = Gtk.on_ask(window, c"close-request", heard_close, d.ring, 0, 0)
+    d.bind(window.at, move act)
+    d.core.wire_close(window)
 }
 
 pub fn Desk.drags<A>(mut d: Desk<A>, w: Obj, move act: A) -> Obj needs { Gtk } {
-    let g = Gtk.drag()
-    d.acts.insert(g.at, act)
-    let _ = Gtk.on_point(g, c"drag-begin", heard_begin, d.ring, 0, 0)
-    let _ = Gtk.on_point(g, c"drag-update", heard_update, d.ring, 0, 0)
-    let _ = Gtk.on_point(g, c"drag-end", heard_end, d.ring, 0, 0)
-    Gtk.control(w, g)
+    let g = d.core.wire_drags(w)
+    d.bind(g.at, move act)
     g
 }
 
 pub fn Desk.moves<A>(mut d: Desk<A>, w: Obj, move act: A) needs { Gtk } {
-    let m = Gtk.motion()
-    d.acts.insert(m.at, act)
-    let _ = Gtk.on_point(m, c"enter", heard_enter, d.ring, 0, 0)
-    let _ = Gtk.on_point(m, c"motion", heard_move, d.ring, 0, 0)
-    let _ = Gtk.on_plain(m, c"leave", heard_leave, d.ring, 0, 0)
-    Gtk.control(w, m)
+    let m = d.core.wire_moves(w)
+    d.bind(m.at, move act)
 }
 
 /// The wheel over a widget: `y` is negative away from the user.
 pub fn Desk.scrolls<A>(mut d: Desk<A>, w: Obj, move act: A) needs { Gtk } {
-    let c = Gtk.scroll(1)
-    d.acts.insert(c.at, act)
-    let _ = Gtk.on_scroll(c, c"scroll", heard_scroll, d.ring, 0, 0)
-    Gtk.control(w, c)
+    let c = d.core.wire_scrolls(w)
+    d.bind(c.at, move act)
 }
 
 pub fn Desk.presses<A>(mut d: Desk<A>, w: Obj, move act: A) needs { Gtk } {
-    let g = Gtk.click()
-    d.acts.insert(g.at, act)
-    let _ = Gtk.on_press(g, c"pressed", heard_press, d.ring, 0, 0)
-    Gtk.control(w, g)
+    let g = d.core.wire_presses(w)
+    d.bind(g.at, move act)
 }
 
 /// Keys reach the program before any widget of the window.
 pub fn Desk.keys<A>(mut d: Desk<A>, w: Obj, move act: A) needs { Gtk } {
-    let k = Gtk.keys()
-    Gtk.phase(k, 1)
-    d.acts.insert(k.at, act)
-    let _ = Gtk.on_key(k, c"key-pressed", heard_key, d.ring, 0, 0)
-    let _ = Gtk.on_key(k, c"key-released", heard_key_up, d.ring, 0, 0)
-    Gtk.control(w, k)
+    let k = d.core.wire_keys(w)
+    d.bind(k.at, move act)
 }
 
 /// The chords GTK's own widgets must not get, replacing the last list.
-pub fn Desk.claim<A>(d: Desk<A>, chords: [u64]) needs { std.Unsafe } {
-    let n = std.num.min(chords.len(), 128)
-    let at: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(d.ring + KEYS)
-    for i in 0..n { at.write_at(i, chords[i]) }
-    let words: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(d.ring)
-    words.write_at(2, n)
-}
+pub fn Desk.claim<A>(d: Desk<A>, chords: [u64]) needs { std.Unsafe } { d.core.claim(chords) }
 
 /// Reports every change of size of a widget: `w` and `h` already hold it.
-pub fn Desk.watch<A>(mut d: Desk<A>, o: Obj, move act: A) { d.canvas = .Some((o, act)) }
+pub fn Desk.watch<A>(mut d: Desk<A>, o: Obj, move act: A) {
+    d.core.canvas = .Some(o)
+    d.canvas_act = .Some(act)
+}
 
 pub fn Desk.after<A>(mut d: Desk<A>, ms: u32, move act: A) needs { Gtk } {
-    d.timers.push(Timer { due: Gtk.now_us() + ms.to_i64() * 1000, act })
-    let _ = Gtk.wake(ms, heard_time, d.ring)
+    d.core.dues.push(Gtk.now_us() + ms.to_i64() * 1000)
+    d.timer_acts.push(act)
+    // Its only job is to wake `next`, which compares the times itself.
+    let _ = Gtk.wake(ms, heard_time, d.core.ring)
 }
 
 /// Whether more input is waiting, so drawing can wait for the last of it.
-pub fn Desk.busy<A>(d: Desk<A>) -> bool needs { std.Unsafe } {
-    let words: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(d.ring)
-    words.read_at(0) != words.read_at(1)
-}
+pub fn Desk.busy<A>(d: Desk<A>) -> bool needs { std.Unsafe } { d.core.busy() }
 
 /// Sleeps until something the program named happens.
 pub fn Desk.next<A: Clone>(mut d: Desk<A>) -> (A, Hit) needs { Gtk, std.Unsafe } {
-    loop {
-        match d.ready() {
-            .Some(got) => break got
-            .None => { let _ = Gtk.iterate(0, true) }
-        }
-    }
-}
-
-priv fn Desk.ready<A: Clone>(mut d: Desk<A>) -> Option<(A, Hit)> needs { Gtk, std.Unsafe } {
     let quiet = Hit { from: 0, kind: .Plain, n: 0, mods: 0, x: 0.0, y: 0.0 }
-    let words: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(d.ring)
-    let slots: std.ffi.MutPtr<Hit> = std.ffi.MutPtr.from_raw(d.ring + SLOTS)
-    while d.busy() {
-        let head = words.read_at(0)
-        let hit = slots.read_at(head % 256)
-        words.write_at(0, head + 1)
-        if (try d.acts.get(hit.from)) is .Ok(act) { return .Some((act, hit)) }
-    }
-    if d.canvas is .Some((o, act)) {
-        let w = Gtk.width(o)
-        let h = Gtk.height(o)
-        if w > 0 && h > 0 && (w != d.w || h != d.h) {
-            let act = act.clone()
-            d.w = w
-            d.h = h
-            return .Some((act, quiet))
+    loop {
+        match d.core.next_ready() {
+            .Widget(i, hit) => break (d.acts[i].clone(), hit)
+            .Resize => {
+                d.w = d.core.w
+                d.h = d.core.h
+                if d.canvas_act is .Some(act) { break (act.clone(), quiet) }
+            }
+            .Timer(i) => {
+                let act = d.timer_acts[i].clone()
+                let _ = try d.timer_acts.remove(i)
+                break (act, quiet)
+            }
+            .None => {}
         }
     }
-    let now = Gtk.now_us()
-    for i in 0..d.timers.len() {
-        if d.timers[i].due <= now {
-            let act = d.timers[i].act.clone()
-            let _ = try d.timers.remove(i)
-            return .Some((act, quiet))
-        }
-    }
-    .None
 }

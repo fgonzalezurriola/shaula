@@ -16,7 +16,7 @@ pub fn Bus.introduce(mut b: Bus) needs { Sys } {
 /// before the call, because it can arrive before the call returns.
 pub fn Bus.request(mut b: Bus, interface: str, member: str, first: Vec<Val>, options: Vec<(str, Val)>) -> str needs { Sys } fails { BusError } {
     let token = "shaula_${std.sys.Clock.now()}"
-    let me = (b.name.strip_prefix(":") ?? b.name.clone()).replace(".", "_")
+    let me = replace_all(b.name.strip_prefix(":") ?? b.name.clone(), ".", "_")
     let expected = "$PORTAL_PATH/request/$me/$token"
     b.watch("type='signal',interface='$REQUEST',path='$expected'")?
     let all = options.clone()

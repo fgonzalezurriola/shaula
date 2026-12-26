@@ -114,7 +114,7 @@ pub fn trigger(input: str) -> str fails { Bad } {
     let held = [false, false, false, false]
     let found = ""
     for raw in input.trim().split("+") {
-        let part = std.text.ascii_lower_str(raw.trim())
+        let part = ascii_lower(raw.trim())
         if part.is_empty() { fail unfit("shortcut contains an empty component") }
         let modifier: u64 = match part {
             "ctrl" => 0
@@ -143,14 +143,13 @@ pub fn trigger(input: str) -> str fails { Bad } {
 /// The spelling of a key given in lowercase, or nothing when it is not one of
 /// the keys every backend can bind.
 priv fn key_name(key: str) -> str {
-    if key.len() == 1 && std.text.is_ascii_alnum(key.byte(0)) { return std.text.ascii_upper_str(key) }
+    if key.len() == 1 && std.text.is_ascii_alnum(key.byte(0)) { return ascii_upper(key) }
     if key.starts_with("f") {
         let n = std.num.parse_u64(key.strip_prefix("f") ?? "") ?? 0
         if n >= 1 && n <= 35 { return "F$n" }
     }
-    let known = "tab:Tab space:Space enter:Enter return:Enter escape:Escape esc:Escape print:Print insert:Insert delete:Delete
-        backspace:Backspace home:Home end:End pageup:PageUp pagedown:PageDown up:Up down:Down left:Left right:Right"
-    for pair in known.split_whitespace() {
+    let known = "tab:Tab space:Space enter:Enter return:Enter escape:Escape esc:Escape print:Print insert:Insert delete:Delete backspace:Backspace home:Home end:End pageup:PageUp pagedown:PageDown up:Up down:Down left:Left right:Right"
+    for pair in known.split(" ") {
         let kv = pair.split(":")
         if kv[0] == key { return kv[1].clone() }
     }
@@ -534,7 +533,7 @@ priv fn tell_provider(method: str) -> Option<str> needs { Sys } {
 }
 
 priv fn autostart_text(provider: str) -> str {
-    let quoted = provider.replace("\\", "\\\\").replace("\"", "\\\"")
+    let quoted = replace_all(replace_all(provider, "\\", "\\\\"), "\"", "\\\"")
     "[Desktop Entry]\nType=Application\nName=Shaula Shortcut Provider\nComment=Own Shaula's approved desktop capture shortcuts\n"
         .concat("Exec=\"$quoted\"\nTryExec=$provider\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
 }

@@ -35,46 +35,9 @@ fn settings(args: Vec<str>) needs { Host } fails { Stop } {
 
 /// Advertised captures never wait for a person or change the desktop.
 /// `capture_area` opens a picker, so it lists each opt-out instead.
-fn discovery() -> str {
-    let quiet = "--json --headless"
-    let picker = "--json --no-preview --no-copy --no-save --no-notify"
-    shaula.Obj.new()
-        .text("purpose", "shaula_agent_discovery")
-        .text("human_ui", "shaula settings")
-        .raw("privacy", shaula.Obj.new()
-            .bool("explore_captures_pixels", false)
-            .bool("capture_captures_pixels", true)
-            .bool("window_titles_may_be_sensitive", true)
-            .bool("screenshots_stay_local_by_default", true)
-            .end())
-        .texts("recommended_flow", [
-            "shaula settings --json", "shaula doctor --json", "shaula shortcuts status --json", "shaula capabilities list --json"
-            "shaula explore --json --brief", "shaula capture fullscreen $quiet"
-        ])
-        .raw("commands", shaula.Obj.new()
-            .text("help", "shaula --help")
-            .text("skills", "shaula --skills")
-            .text("discover", "shaula settings --json")
-            .text("health", "shaula doctor --json")
-            .text("capabilities", "shaula capabilities list --json")
-            .text("shortcut_status", "shaula shortcuts status --json")
-            .text("desktop_inventory", "shaula explore --json [--brief]")
-            .text("capture_current_output", "shaula capture fullscreen $quiet")
-            .text("capture_output", "shaula capture fullscreen --output-name <OUTPUT> $quiet")
-            .text("capture_region", "shaula capture area --geometry \"X,Y WxH\" $quiet")
-            .text("capture_all_outputs", "shaula capture all-screens $quiet")
-            .text("capture_area", "shaula capture area $picker")
-            .text("open_settings_ui", "shaula settings")
-            .end())
-        .raw("json_contract", shaula.Obj.new()
-            .text("success_path", ".result")
-            .text("error_code_path", ".error.code")
-            .text("warnings_path", ".warnings")
-            .text("capture_path", ".result.path // .path")
-            .text("recommended_capture_path", ".result.recommended_capture")
-            .end())
-        .end()
-}
+const DISCOVERY: str = r#"{"purpose":"shaula_agent_discovery","human_ui":"shaula settings","privacy":{"explore_captures_pixels":false,"capture_captures_pixels":true,"window_titles_may_be_sensitive":true,"screenshots_stay_local_by_default":true},"recommended_flow":["shaula settings --json","shaula doctor --json","shaula shortcuts status --json","shaula capabilities list --json","shaula explore --json --brief","shaula capture fullscreen --json --headless"],"commands":{"help":"shaula --help","skills":"shaula --skills","discover":"shaula settings --json","health":"shaula doctor --json","capabilities":"shaula capabilities list --json","shortcut_status":"shaula shortcuts status --json","desktop_inventory":"shaula explore --json [--brief]","capture_current_output":"shaula capture fullscreen --json --headless","capture_output":"shaula capture fullscreen --output-name <OUTPUT> --json --headless","capture_region":"shaula capture area --geometry \"X,Y WxH\" --json --headless","capture_all_outputs":"shaula capture all-screens --json --headless","capture_area":"shaula capture area --json --no-preview --no-copy --no-save --no-notify","open_settings_ui":"shaula settings"},"json_contract":{"success_path":".result","error_code_path":".error.code","warnings_path":".warnings","capture_path":".result.path // .path","recommended_capture_path":".result.recommended_capture"}}"#
+
+fn discovery() -> str { DISCOVERY }
 
 fn directory(args: Vec<str>) needs { Host } fails { Stop } {
     if args.is_empty() || args[0] != "screenshots" { fail usage("directory", "usage: shaula directory screenshots [--open] [--json]") }

@@ -6,11 +6,39 @@ pub const CONTRACT: str = "1.0.0"
 /// The release. `meson.build` and `package.blood` state the same one.
 pub const VERSION: str = "0.1.13"
 
+priv fn hex_digit(n: u8) -> u8 { if n < 10 { '0' + n } else { 'a' + (n - 10) } }
+
 /// `s` as a JSON string, quotes included. Only quotes, backslashes and control
 /// bytes are escaped, so paths stay readable in the output.
 pub fn quote(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len() + 2)
-    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+    out.push_byte('"')
+    for b in std.bytes.of_str(s) {
+        let esc: u8 = match b {
+            '"' => '"'
+            '\\' => '\\'
+            0x08 => 'b'
+            0x0c => 'f'
+            '\n' => 'n'
+            '\r' => 'r'
+            '\t' => 't'
+            _ => 0
+        }
+        if esc != 0 {
+            out.push_byte('\\')
+            out.push_byte(esc)
+        } else if b < 0x20 {
+            out.push_byte('\\')
+            out.push_byte('u')
+            out.push_byte('0')
+            out.push_byte('0')
+            out.push_byte(hex_digit(b >> 4))
+            out.push_byte(hex_digit(b & 0x0f))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
     out.to_str() ?? "\"\""
 }
 
@@ -27,7 +55,11 @@ priv fn Obj.key(mut o: Obj, k: str) {
 }
 
 pub fn Obj.text(move o: Obj, k: str, v: str) -> Obj { o.raw(k, quote(v)) }
-pub fn Obj.bool(move o: Obj, k: str, v: bool) -> Obj { o.raw(k, if v { "true" } else { "false" }) }
+pub fn Obj.bool(move o: Obj, k: str, v: bool) -> Obj {
+    o.key(k)
+    o.out.push(if v { "true" } else { "false" })
+    o
+}
 pub fn Obj.int(move o: Obj, k: str, v: i64) -> Obj { o.raw(k, "$v") }
 
 /// `null` when there is no text.
@@ -55,8 +87,18 @@ pub fn Obj.end(move o: Obj) -> str {
 /// A JSON array of strings.
 pub fn list(items: Vec<str>) -> str { array([quote(s) for s in items]) }
 
+/// Joins `items` with `sep` between consecutive elements.
+pub fn join_with(items: Vec<str>, sep: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..items.len() {
+        if i > 0 { out.push_str(sep) }
+        out.push_str(items[i])
+    }
+    out.to_str() ?? ""
+}
+
 /// A JSON array of values that are already JSON.
-pub fn array(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+pub fn array(items: Vec<str>) -> str { "[${join_with(items, ",")}]" }
 
 /// The time every envelope carries: UTC, whole seconds.
 pub fn stamp() -> str needs { std.sys.Clock } {

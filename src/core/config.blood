@@ -52,43 +52,35 @@ pub fn Config.for_mode(c: Config, m: Mode) -> After { c.after[m.index()] }
 /// Every key in the order the file has them, and the `config save` flag that
 /// sets it. Reading, writing and the flags all go through this table, so a
 /// key cannot exist in only one of them.
-priv struct Key { path: str, flag: str }
-
-priv fn keys() -> Vec<Key> {
-    let out: Vec<Key> = []
-    let add = "capture.region_capture_mode --region-mode
-        capture.after.save_folder --save-folder
-        capture.after.filename_template --filename-template
-        capture.after.quick.skip_preview --after-quick-skip-preview
-        capture.after.quick.copy_to_clipboard --after-quick-copy
-        capture.after.quick.save_to_folder --after-quick-save
-        capture.after.area.skip_preview --after-area-skip-preview
-        capture.after.area.copy_to_clipboard --after-area-copy
-        capture.after.area.save_to_folder --after-area-save
-        capture.after.fullscreen.skip_preview --after-fullscreen-skip-preview
-        capture.after.fullscreen.copy_to_clipboard --after-fullscreen-copy
-        capture.after.fullscreen.save_to_folder --after-fullscreen-save
-        capture.after.all_screens.skip_preview --after-all-screens-skip-preview
-        capture.after.all_screens.copy_to_clipboard --after-all-screens-copy
-        capture.after.all_screens.save_to_folder --after-all-screens-save
-        notifications.success --notifications-success
-        notifications.errors --notifications-errors
-        notifications.thumbnails --notifications-thumbnails
-        preview.window.mode --preview-mode
-        preview.window.focused --focused
-        preview.window.close_preview_on_save --close-preview-on-save
-        preview.window.width --width
-        preview.window.height --height
-        preview.window.default_column_display --default-column-display
-        preview.window.floating_position.x --floating-x
-        preview.window.floating_position.y --floating-y
-        preview.window.floating_position.relative_to --floating-relative-to"
-    for line in add.lines() {
-        let w = line.split_whitespace()
-        out.push(Key { path: w[0].clone(), flag: w[1].clone() })
-    }
-    out
-}
+priv const KEYS: [(str, str); 27] = [
+    ("capture.region_capture_mode", "--region-mode")
+    ("capture.after.save_folder", "--save-folder")
+    ("capture.after.filename_template", "--filename-template")
+    ("capture.after.quick.skip_preview", "--after-quick-skip-preview")
+    ("capture.after.quick.copy_to_clipboard", "--after-quick-copy")
+    ("capture.after.quick.save_to_folder", "--after-quick-save")
+    ("capture.after.area.skip_preview", "--after-area-skip-preview")
+    ("capture.after.area.copy_to_clipboard", "--after-area-copy")
+    ("capture.after.area.save_to_folder", "--after-area-save")
+    ("capture.after.fullscreen.skip_preview", "--after-fullscreen-skip-preview")
+    ("capture.after.fullscreen.copy_to_clipboard", "--after-fullscreen-copy")
+    ("capture.after.fullscreen.save_to_folder", "--after-fullscreen-save")
+    ("capture.after.all_screens.skip_preview", "--after-all-screens-skip-preview")
+    ("capture.after.all_screens.copy_to_clipboard", "--after-all-screens-copy")
+    ("capture.after.all_screens.save_to_folder", "--after-all-screens-save")
+    ("notifications.success", "--notifications-success")
+    ("notifications.errors", "--notifications-errors")
+    ("notifications.thumbnails", "--notifications-thumbnails")
+    ("preview.window.mode", "--preview-mode")
+    ("preview.window.focused", "--focused")
+    ("preview.window.close_preview_on_save", "--close-preview-on-save")
+    ("preview.window.width", "--width")
+    ("preview.window.height", "--height")
+    ("preview.window.default_column_display", "--default-column-display")
+    ("preview.window.floating_position.x", "--floating-x")
+    ("preview.window.floating_position.y", "--floating-y")
+    ("preview.window.floating_position.relative_to", "--floating-relative-to")
+]
 
 priv fn section_of(path: str) -> str {
     match (try path.rsplit_once(".")) {
@@ -107,8 +99,8 @@ priv fn name_of(path: str) -> str {
 /// The sections in file order.
 priv fn sections() -> Vec<str> {
     let out: Vec<str> = []
-    for k in keys() {
-        let s = section_of(k.path)
+    for k in KEYS {
+        let s = section_of(k.0)
         if !out.contains(s) { out.push(s) }
     }
     out
@@ -212,12 +204,12 @@ pub fn Config.at(c: Config, path: str) -> Option<str> {
 /// Sets a key from its `config save` flag. False when the flag or its value
 /// is not one of the public ones.
 pub fn Config.set_flag(mut c: Config, flag: str, value: str) -> bool {
-    for k in keys() {
-        if k.flag != flag { continue }
+    for k in KEYS {
+        if k.1 != flag { continue }
         if value == "null" && flag == "--floating-x" { c.x = .None; return true }
         if value == "null" && flag == "--floating-y" { c.y = .None; return true }
-        let is_text = Config.new().at(k.path) is .Some(v) && v.starts_with("\"")
-        return c.put(k.path, if is_text { "\"$value\"" } else { value.clone() })
+        let is_text = Config.new().at(k.0) is .Some(v) && v.starts_with("\"")
+        return c.put(k.0, if is_text { "\"$value\"" } else { value.clone() })
     }
     false
 }
@@ -225,9 +217,9 @@ pub fn Config.set_flag(mut c: Config, flag: str, value: str) -> bool {
 /// The `config save` arguments that store all of `c`.
 pub fn Config.flags(c: Config) -> Vec<str> {
     let out: Vec<str> = []
-    for k in keys() {
-        out.push(k.flag.clone())
-        let v = c.at(k.path) ?? "null"
+    for k in KEYS {
+        out.push(k.1.clone())
+        let v = c.at(k.0) ?? "null"
         out.push(unquote(v) ?? v.clone())
     }
     out
@@ -319,9 +311,9 @@ priv fn push_line(mut out: str, line: str) {
 }
 
 priv fn push_missing(mut out: str, c: Config, section: str, seen: Vec<str>) {
-    for k in keys() {
-        if section_of(k.path) != section || seen.contains(k.path) { continue }
-        if c.at(k.path) is .Some(v) { push_line(mut out, "${name_of(k.path)} = $v") }
+    for k in KEYS {
+        if section_of(k.0) != section || seen.contains(k.0) { continue }
+        if c.at(k.0) is .Some(v) { push_line(mut out, "${name_of(k.0)} = $v") }
     }
 }
 
@@ -343,7 +335,7 @@ pub fn patch_config(text: str, c: Config) -> str {
             found.push(name.clone())
         } else if (try line.find("=")) is .Ok(eq) && !section.is_empty() {
             let path = "$section.${line[0..eq].trim()}"
-            if keys().any({ k => k.path == path }) {
+            if KEYS.any({ k => k.0 == path }) {
                 seen.push(path.clone())
                 let .Some(v) = c.at(path) else { continue }
                 let from = line.skip_bytes(eq + 1, { b => b == ' ' || b == '\t' })
@@ -394,8 +386,8 @@ pub fn reset_config(path: str) -> Config needs { std.sys.Clock, std.sys.Fs } fai
 
 /// Adds the keys of one section to `o`.
 priv fn with_section(move o: Obj, c: Config, section: str) -> Obj {
-    for k in keys() {
-        if section_of(k.path) == section { o = o.raw(name_of(k.path), c.at(k.path) ?? "null") }
+    for k in KEYS {
+        if section_of(k.0) == section { o = o.raw(name_of(k.0), c.at(k.0) ?? "null") }
     }
     o
 }

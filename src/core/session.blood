@@ -70,21 +70,27 @@ priv fn from_systemd(dir: str, me: str) -> Option<Vec<(str, str)>> needs { Sys }
     let argv: Vec<str> = ["systemctl", "--user", "show-environment"]
     let .Some(ran) = run_with(argv, [("XDG_RUNTIME_DIR", dir.clone())]) else { return .None }
     if ran.code != 0 { return .None }
-    let all: Map<str, str> = Map.new()
+    let display = ""
+    let niri = ""
+    let cur = ""
+    let sess = ""
     for line in ran.out.lines() {
         let .Ok(kv) = (try line.split_once("=")) else { continue }
-        if plain(kv.after) is .Some(v) { all.insert(kv.before.clone(), v.clone()) }
+        let .Some(v) = plain(kv.after) else { continue }
+        match kv.before {
+            "WAYLAND_DISPLAY" => { display = v }
+            "NIRI_SOCKET" => { niri = v }
+            "XDG_CURRENT_DESKTOP" => { cur = v }
+            "XDG_SESSION_DESKTOP" => { sess = v }
+            _ => {}
+        }
     }
-    let display = all.get("WAYLAND_DISPLAY") ?? ""
     if display.is_empty() || (display.contains("/") && !std.path.is_abs(display)) { return .None }
     if !live(std.path.join(dir, display), me) { return .None }
     let out: Vec<(str, str)> = [("WAYLAND_DISPLAY", display)]
-    let niri = all.get("NIRI_SOCKET") ?? ""
     if std.path.is_abs(niri) && live(niri, me) { out.push(("NIRI_SOCKET", niri)) }
-    for name in ["XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP"] {
-        let v = all.get(name) ?? ""
-        if !v.is_empty() { out.push((name.clone(), v)) }
-    }
+    if !cur.is_empty() { out.push(("XDG_CURRENT_DESKTOP", cur)) }
+    if !sess.is_empty() { out.push(("XDG_SESSION_DESKTOP", sess)) }
     .Some(out)
 }
 

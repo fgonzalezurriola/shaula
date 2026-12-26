@@ -107,7 +107,7 @@ pub fn niri_keybinds(triggers: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs,
     for i in 0..4 {
         out.push("    ${triggers[i]} repeat=false hotkey-overlay-title=\"Shaula: ${titles[i]}\" {\n        spawn \"$me\" \"capture\" \"${modes[i]}\" \"--json\";\n    }\n")
     }
-    "binds {\n${std.text.join(out, "\n")}}\n"
+    "binds {\n${join_with(out, "\n")}}\n"
 }
 
 /// The lines outside Shaula's block that already bind one of `triggers`.

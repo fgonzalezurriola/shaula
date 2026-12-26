@@ -134,8 +134,8 @@ priv fn Kind.read(k: Kind, file: shaula.Ini) -> Style {
     let s = k.first()
     if file.get(k.group(), if k == .Light { "border-color" } else { "color" }) is .Some(t) && parse_color(t) is .Some(c) { s.color = c.alpha(s.color.a) }
     let (low, high) = k.widths()
-    if file.get(k.group(), k.width_key()) is .Some(t) && (try std.num.parse_f64(t)) is .Ok(w) && std.f64.is_finite(w) { s.width = std.f64.clamp(w, low, high) }
-    if k.faintest() is .Some(least) && file.get(k.group(), "opacity") is .Some(t) && (try std.num.parse_f64(t)) is .Ok(o) && std.f64.is_finite(o) { s.color.a = std.f64.clamp(o, least, 1.0) }
+    if file.get(k.group(), k.width_key()) is .Some(t) && shaula.parse_decimal(t) is .Some(w) { s.width = std.f64.clamp(w, low, high) }
+    if k.faintest() is .Some(least) && file.get(k.group(), "opacity") is .Some(t) && shaula.parse_decimal(t) is .Some(o) { s.color.a = std.f64.clamp(o, least, 1.0) }
     if file.get(k.group(), "stroke-style") is .Some(t) { for (name, d) in DASHES { if t == name && (k == .Arrow || d != .Dotted) { s.dash = d } } }
     if file.get(k.group(), "alignment") is .Some(t) { for (name, a) in SIDES { if t == name { s.side = a } } }
     if file.get(k.group(), "filled") is .Some(t) { s.filled = t == "true" || t == "1" }
@@ -148,8 +148,8 @@ priv fn Kind.read(k: Kind, file: shaula.Ini) -> Style {
 priv fn Kind.write(k: Kind, mut file: shaula.Ini, s: Style) {
     let g = k.group()
     if k != .Eraser { file.set(g, if k == .Light { "border-color" } else { "color" }, s.color.hex()) }
-    file.set(g, k.width_key(), "${s.width}")
-    if k.faintest() is .Some(_) { file.set(g, "opacity", "${s.color.a}") }
+    file.set(g, k.width_key(), shaula.decimal(s.width))
+    if k.faintest() is .Some(_) { file.set(g, "opacity", shaula.decimal(s.color.a)) }
     if k == .Arrow || k == .Frame { for (name, d) in DASHES { if s.dash == d { file.set(g, "stroke-style", name) } } }
     if k == .Frame {
         file.set(g, "filled", if s.filled { "true" } else { "false" })
