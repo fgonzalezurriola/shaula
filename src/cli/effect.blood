@@ -15,10 +15,14 @@ fn strike(p: Plan, c: shaula.Config, at: Option<shaula.Area>) needs { Host } {
 }
 
 /// PipeWire's and PulseAudio's players both read Ogg. Without either the
-/// capture is just silent.
+/// capture is just silent. A file of the same name in `sounds/`, next to the
+/// configuration, takes the place of the one that comes with Shaula.
 priv fn play(name: str) needs { Host } {
+    let mine = std.path.join(shaula.parent(shaula.config_path() ?? ""), "sounds/${name}")
     let own = std.path.join(shaula.parent(shaula.self_path() ?? ""), "../share/shaula/sounds")
-    let file = std.path.join(if shaula.is_dir(own) { own } else { shaula.absolute("data/sounds") }, name)
+    let file = if shaula.is_file(mine) { mine } else {
+        std.path.join(if shaula.is_dir(own) { own } else { shaula.absolute("data/sounds") }, name)
+    }
     let player = shaula.find_tool("pw-play", []) ?? shaula.find_tool("paplay", []) ?? { return }
     if shaula.is_file(file) { let _ = shaula.launch([player, file], []) }
 }

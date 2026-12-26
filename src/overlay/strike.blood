@@ -56,12 +56,12 @@ fn salvo(b: Spot) -> Strike {
 }
 
 /// Strokes the path three times: a violet haze that holds on white pages, a
-/// lavender halo and a white core that holds on dark ones.
+/// pink halo and a white core that holds on dark ones.
 priv fn glow(p: ui.Pen, width: f64, a: f64) needs { ui.Gtk } {
-    p.rgba(0.45, 0.31, 0.85, 0.30 * a)
+    p.rgba(0.58, 0.28, 0.85, 0.30 * a)
     ui.Gtk.line_width(p, width * 5.0)
     ui.Gtk.stroke_keep(p)
-    p.rgba(0.70, 0.52, 0.97, 0.58 * a)
+    p.rgba(0.86, 0.50, 0.97, 0.60 * a)
     ui.Gtk.line_width(p, width * 2.4)
     ui.Gtk.stroke_keep(p)
     p.rgba(1.0, 0.97, 1.0, 0.95 * a)
@@ -99,7 +99,7 @@ priv fn marks(p: ui.Pen, r: f64, width: f64, count: f64, pattern: [f64], a: f64)
     p.apart() {
         ui.Gtk.dash(p, cut, cut.len().to_i32(), 0.0)
         ring(p, r)
-        p.rgba(0.62, 0.45, 0.95, 0.60 * a)
+        p.rgba(0.80, 0.45, 0.95, 0.60 * a)
         ui.Gtk.line_width(p, width * 1.7)
         ui.Gtk.stroke_keep(p)
         p.rgba(1.0, 0.97, 1.0, 0.9 * a)
@@ -107,7 +107,20 @@ priv fn marks(p: ui.Pen, r: f64, width: f64, count: f64, pattern: [f64], a: f64)
     }
 }
 
-/// The circle, seen from the side so that it faces its target.
+/// `count` petals around the middle, each a pair of curves.
+priv fn petals(p: ui.Pen, r: f64, wide: f64, count: u64) needs { ui.Gtk } {
+    for i in 0..count {
+        p.apart() {
+            ui.Gtk.rotate(p, i.to_f64() * 2.0 * std.f64.PI / count.to_f64())
+            ui.Gtk.move_to(p, 0.0, 0.0)
+            ui.Gtk.curve_to(p, -wide, -r * 0.45, -wide * 0.8, -r * 0.85, 0.0, -r)
+            ui.Gtk.curve_to(p, wide * 0.8, -r * 0.85, wide, -r * 0.45, 0.0, 0.0)
+        }
+    }
+}
+
+/// The circle, seen from the side so that it faces its target: a band of runes
+/// with teeth, a lattice of six points, a flower, and three stars around it.
 priv fn circle(p: ui.Pen, o: Port, t: f64) needs { ui.Gtk } {
     let open = settle(along(o.at - FIRE, o.at - 15.0, t))
     let gone = along(o.at + 130.0, o.at + 430.0, t)
@@ -120,22 +133,37 @@ priv fn circle(p: ui.Pen, o: Port, t: f64) needs { ui.Gtk } {
         ui.Gtk.translate(p, o.x, o.y)
         ui.Gtk.rotate(p, std.f64.atan2(o.to_y - o.y, o.to_x - o.x))
         ui.Gtk.scale(p, 0.50, 1.0)
-        haze(p, 0.0, 0.0, r * 1.6, 0.60 * a)
+        haze(p, 0.0, 0.0, r * 1.6, 0.50 * a)
+        ring(p, r)
+        p.rgba(0.80, 0.56, 0.98, 0.26 * a)
+        p.fill()
+        for i in 0u64..3 {
+            let (s, c) = std.f64.sin_cos(i.to_f64() * std.f64.PI * 2.0 / 3.0)
+            p.apart() {
+                ui.Gtk.translate(p, s * r * 1.27, -c * r * 1.27)
+                pentagram(p, r * 0.20, 0.0)
+            }
+        }
+        glow(p, 1.5, a)
         ui.Gtk.rotate(p, turn)
         ring(p, r)
-        ring(p, r * 0.80)
+        ring(p, r * 0.86)
         glow(p, 2.0, a)
-        marks(p, r * 0.90, r * 0.085, 14.0, [0.16, 0.10, 0.07, 0.12, 0.26, 0.29], a)
-        marks(p, r * 1.055, r * 0.055, 56.0, [0.42, 0.58], a)
+        marks(p, r * 0.93, r * 0.07, 14.0, [0.16, 0.10, 0.07, 0.12, 0.26, 0.29], a)
+        marks(p, r * 0.835, r * 0.045, 72.0, [0.45, 0.55], a)
         ui.Gtk.rotate(p, -2.6 * turn)
-        pentagram(p, r * 0.78, 0.0)
-        glow(p, 1.7, a)
-        for i in 0u64..5 {
-            let (s, c) = std.f64.sin_cos((i.to_f64() + 0.5) * std.f64.PI * 0.4)
+        petals(p, r * 0.84, r * 0.34, 6)
+        ring(p, r * 0.43)
+        petals(p, r * 0.40, r * 0.13, 8)
+        for i in 0u64..6 {
+            let (s, c) = std.f64.sin_cos((i.to_f64() + 0.5) * std.f64.PI / 3.0)
+            ui.Gtk.move_to(p, s * r * 0.43, -c * r * 0.43)
+            ui.Gtk.line_to(p, s * r * 0.65, -c * r * 0.65)
             ui.Gtk.sub_path(p)
-            ui.Gtk.arc(p, s * r * 0.56, -c * r * 0.56, r * 0.085, 0.0, 2.0 * std.f64.PI)
+            ui.Gtk.arc(p, s * r * 0.70, -c * r * 0.70, r * 0.05, 0.0, 2.0 * std.f64.PI)
         }
-        glow(p, 1.3, a)
+        glow(p, 1.2, a)
+        haze(p, 0.0, 0.0, r * 0.5, 0.75 * a)
     }
 }
 

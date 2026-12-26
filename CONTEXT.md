@@ -77,12 +77,15 @@ After a capture Shaula plays the attack of the character it shares its name
 with, Shaula from Re:Zero: a magic circle opens, a line of mana ties it to the
 target, and a needle of light follows the line and lands in orange and lavender
 stars. An area gets one shot, and a whole screen or a window gets a salvo of
-five. The drawing and the sounds are made from scratch; no art or audio of the
-series is in the repository.
+five. The circle follows the one in episode 13 of season 4: a band of runes, a
+flower and three stars around it. The drawing and the sounds are made from
+scratch; no art or audio of the series is in the repository, which is public.
 
 - `src/cli/effect.blood` starts it, `src/overlay/strike.blood` draws it, and
   `scripts/make-sounds.py` makes `data/sounds/*.ogg`. The script and the drawing
   share the same times (`FIRE`, `LAND`, `GAP`), so change both together.
+- `sounds/snipe.ogg` and `sounds/salvo.ogg` next to the configuration replace the
+  bundled ones. Clips cut from the series belong there and never in `data/`.
 - It must never reach an image: it starts after the pixels are taken, and the
   next capture ends one that is still playing (`shaula.stop_effect`).
 - `[effects] visual` and `sound` turn it off, as do the two switches in Settings.
