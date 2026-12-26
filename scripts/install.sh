@@ -340,7 +340,8 @@ uninstall_payload() {
     done < "$INSTALLED_MANIFEST"
   else
     for binary in shaula shaula-overlay shaula-preview shaula-settings \
-      shaula-shortcut-provider shaula-crop-image shaula-portal-screenshot; do
+      shaula-launcher shaula-shortcut-provider shaula-crop-image \
+      shaula-portal-screenshot; do
       remove_path "${XDG_BIN_HOME}/${binary}"
     done
     remove_path "${XDG_DATA_HOME}/applications/shaula.desktop"
