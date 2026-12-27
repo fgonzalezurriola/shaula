@@ -74,15 +74,17 @@ coding rules.
 ## Capture effect (branch `shaula-magic`)
 
 After a capture Shaula plays the attack of the character it shares its name
-with, Shaula from Re:Zero. For an area, a magic circle opens beside it, a line
-of mana ties it to the target, and a needle of light follows the line and lights
-the area up. A whole screen, or an area that leaves no room beside it, is hit head-on:
-a sight closes on the middle around a growing glint, and the hit is one quick
-white flash over everything that was captured, on every screen with
-`all-screens`. Neither leaves an explosion at the target, by the owner's choice. The
-circle follows the one in episode 13 of season 4, and the sight the one in
-episode 2 (22:15). The drawing and the sounds are made from scratch; no art or
-audio of the series is in the repository, which is public.
+with, Shaula from Re:Zero. For an area, a neon pink-magenta magic circle opens
+beside it (following S04E13, with three outer pentagrams, hexagram lattice,
+beaded spokes and an 8-petal centre), a Vol. 21 red laser-pointer dot locks the
+target centre, and a sharp pure-white needle with an ice-blue halo pierces and
+lights the area up. A whole screen, or an area that leaves no room beside it,
+is hit head-on: the pure-white geometric targeting reticle from S04E02 (22:16)
+closes on the middle around a tilted white/ice-blue glint, and the hit is one
+quick white flash over everything that was captured, on every screen with
+`all-screens`. Neither leaves an explosion at the target, by the owner's choice.
+The drawing and the sounds are made from scratch; no art or audio of the series
+is in the repository, which is public.
 
 - `src/core/effect.blood` starts and ends it, `src/overlay/strike.blood` draws it,
   and `scripts/make-sounds.py` makes `data/sounds/*.ogg`. The script and the

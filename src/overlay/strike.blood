@@ -1,8 +1,10 @@
 namespace shaula.overlay
 
-/// The attack after a capture. A region gets a needle of light from a magic
-/// circle beside it. A whole screen is hit head-on: a sight closes on the middle
-/// around a glint that grows, and the hit is one quick flash over everything.
+/// The attack after a capture, following Shaula's Hell's Snipe from Re:Zero.
+/// A region gets a pink S04E13 magic circle beside it, a Vol. 21 red laser dot
+/// locking its centre, and a sharp white-and-ice-blue needle of light. A whole
+/// screen is hit head-on: the white S04E02 targeting reticle closes on the
+/// middle around a tilted glint, and the hit is one quick white flash.
 /// `scripts/make-sounds.py` has the same times, in milliseconds. The needle is in
 /// the air long enough to be seen on slow screens. Its light is nearly gone 100 ms
 /// after the hit, which is when Preview opens under this window.
@@ -23,13 +25,13 @@ struct Strike { x: f64, y: f64, w: f64, h: f64, head_on: bool, shot: Port, art: 
 @derive(Copy)
 struct Stamp { full: ui.Image, faint: ui.Image, half: f64 }
 
-/// What is too slow to draw again for every frame: the magic circle, a round
-/// light, and a shade that is darker far from its middle. The frames only turn,
-/// stretch and fade them. They last as long as the process does.
+/// What is too slow to draw again for every frame: the magic circle or white
+/// targeting reticle, cold and pink radial glows, and an edge vignette. The
+/// frames only turn, stretch and fade them. They last as long as the process does.
 @derive(Copy)
-struct Art { circle: Stamp, light: Stamp, shade: Stamp }
+struct Art { mark: Stamp, light: Stamp, gate_light: Stamp, shade: Stamp }
 
-/// How far the circle reaches with the stars around it, in radii.
+/// How far the magic circle reaches with the three outer stars, in radii.
 const REACH: f64 = 1.5
 
 /// Draws a stamp around the origin. `scale` is how many pixels of the screen
@@ -45,13 +47,21 @@ const REACH: f64 = 1.5
     s
 }
 
-priv fn draw_art(r: f64, scale: i32) -> Art needs { ui.Gtk } {
+priv fn draw_art(r: f64, head_on: bool, scale: i32) -> Art needs { ui.Gtk } {
+    let mark = if head_on {
+        draw_stamp(r * 1.15, scale) { p => reticle(p, r) }
+    } else {
+        draw_stamp(r * REACH, scale) { p => circle(p, r) }
+    }
     Art {
-        circle: draw_stamp(r * REACH, scale) { p => circle(p, r) }
+        mark
         light: draw_stamp(64.0, 1) { p =>
-            blend(p, 64.0, [(0.0, 1.0, 0.98, 1.0, 1.0), (0.18, 0.93, 0.87, 1.0, 0.72), (0.45, 0.68, 0.56, 0.96, 0.32), (1.0, 0.49, 0.36, 0.86, 0.0)])
+            blend(p, 64.0, [(0.0, 1.0, 1.0, 1.0, 1.0), (0.18, 0.86, 0.96, 1.0, 0.78), (0.48, 0.36, 0.72, 1.0, 0.36), (1.0, 0.16, 0.44, 0.96, 0.0)])
         }
-        shade: draw_stamp(64.0, 1) { p => blend(p, 64.0, [(0.0, 0.03, 0.02, 0.10, 0.28), (0.45, 0.03, 0.02, 0.10, 0.40), (1.0, 0.02, 0.01, 0.07, 0.70)]) }
+        gate_light: draw_stamp(64.0, 1) { p =>
+            blend(p, 64.0, [(0.0, 1.0, 0.96, 1.0, 1.0), (0.20, 1.0, 0.62, 0.96, 0.72), (0.50, 0.92, 0.30, 0.86, 0.30), (1.0, 0.78, 0.16, 0.76, 0.0)])
+        }
+        shade: draw_stamp(64.0, 1) { p => blend(p, 64.0, [(0.0, 0.02, 0.03, 0.09, 0.24), (0.45, 0.02, 0.03, 0.09, 0.38), (1.0, 0.01, 0.02, 0.07, 0.68)]) }
     }
 }
 
@@ -89,6 +99,8 @@ priv fn Stamp.press(s: Stamp, p: ui.Pen, across: f64, down: f64, a: f64) needs {
 
 priv fn Art.haze(art: Art, p: ui.Pen, r: f64, a: f64) needs { ui.Gtk } { art.light.press(p, r / art.light.half, r / art.light.half, a) }
 
+priv fn Art.pink_haze(art: Art, p: ui.Pen, r: f64, a: f64) needs { ui.Gtk } { art.gate_light.press(p, r / art.gate_light.half, r / art.gate_light.half, a) }
+
 /// 0 before `from`, 1 after `to`, and straight between them.
 priv fn along(from: f64, to: f64, x: f64) -> f64 { std.f64.clamp((x - from) / (to - from), 0.0, 1.0) }
 
@@ -122,7 +134,7 @@ fn snipe(r: Region, b: Spot, scale: i32) -> Strike needs { ui.Gtk } {
     }
     o.x = std.f64.max(edge, std.f64.min(o.x, bw - edge))
     o.y = std.f64.max(edge, std.f64.min(o.y, bh - edge))
-    Strike { x, y, w, h, head_on: false, shot: o, art: draw_art(o.r, scale) }
+    Strike { x, y, w, h, head_on: false, shot: o, art: draw_art(o.r, false, scale) }
 }
 
 /// A shot at a whole screen.
@@ -132,24 +144,36 @@ priv fn head_on(x: f64, y: f64, w: f64, h: f64, times: Port, scale: i32) -> Stri
     let o = times
     o.to_x = x + w / 2.0
     o.to_y = y + h / 2.0
-    o.r = std.f64.min(w, h) * 0.27
-    Strike { x, y, w, h, head_on: true, shot: o, art: draw_art(o.r, scale) }
+    o.r = std.f64.min(w, h) * 0.36
+    Strike { x, y, w, h, head_on: true, shot: o, art: draw_art(o.r, true, scale) }
 }
 
-/// Strokes the path three times: a violet haze that holds on white pages, a
-/// pink halo and a white core that holds on dark ones.
-priv fn glow(p: ui.Pen, width: f64, a: f64) needs { ui.Gtk } {
-    p.rgba(0.58, 0.28, 0.85, 0.30 * a)
+/// Neon pink-magenta glow with a pure white core, as in S04E13's firing circles.
+priv fn pink_glow(p: ui.Pen, width: f64, a: f64) needs { ui.Gtk } {
+    p.rgba(0.86, 0.20, 0.78, 0.32 * a)
     ui.Gtk.line_width(p, width * 5.0)
     ui.Gtk.stroke_keep(p)
-    p.rgba(0.86, 0.50, 0.97, 0.60 * a)
+    p.rgba(1.0, 0.50, 0.94, 0.68 * a)
     ui.Gtk.line_width(p, width * 2.4)
     ui.Gtk.stroke_keep(p)
-    p.rgba(1.0, 0.97, 1.0, 0.95 * a)
+    p.rgba(1.0, 0.98, 1.0, 0.98 * a)
     p.stroke(width)
 }
 
-/// The star drawn in one line, as inside the circle.
+/// Pure white glow with a cool ice-blue outer halo that stays legible on light
+/// pages, matching S04E02's targeting reticle and Hell's Snipe needle.
+priv fn ice_glow(p: ui.Pen, width: f64, a: f64) needs { ui.Gtk } {
+    p.rgba(0.24, 0.56, 0.96, 0.30 * a)
+    ui.Gtk.line_width(p, width * 4.8)
+    ui.Gtk.stroke_keep(p)
+    p.rgba(0.76, 0.92, 1.0, 0.64 * a)
+    ui.Gtk.line_width(p, width * 2.2)
+    ui.Gtk.stroke_keep(p)
+    p.rgba(1.0, 1.0, 1.0, 0.98 * a)
+    p.stroke(width)
+}
+
+/// The star drawn in one line, as outside the S04E13 magic circle.
 priv fn pentagram(p: ui.Pen, r: f64, turn: f64) needs { ui.Gtk } {
     for i in 0u64..5 {
         let (s, c) = std.f64.sin_cos(turn + i.to_f64() * std.f64.PI * 0.8)
@@ -158,22 +182,34 @@ priv fn pentagram(p: ui.Pen, r: f64, turn: f64) needs { ui.Gtk } {
     ui.Gtk.close_path(p)
 }
 
+/// Two overlaid equilateral triangles forming a 6-pointed geometric star.
+priv fn hexagram(p: ui.Pen, r: f64, turn: f64) needs { ui.Gtk } {
+    for tri in 0u64..2 {
+        let base = turn + tri.to_f64() * std.f64.PI / 3.0
+        for i in 0u64..3 {
+            let (s, c) = std.f64.sin_cos(base + i.to_f64() * std.f64.PI * 2.0 / 3.0)
+            if i == 0 { ui.Gtk.move_to(p, s * r, -c * r) } else { ui.Gtk.line_to(p, s * r, -c * r) }
+        }
+        ui.Gtk.close_path(p)
+    }
+}
+
 priv fn ring(p: ui.Pen, r: f64) needs { ui.Gtk } {
     ui.Gtk.sub_path(p)
     ui.Gtk.arc(p, 0.0, 0.0, r, 0.0, 2.0 * std.f64.PI)
 }
 
 /// A band of marks: pieces of a wide circle, cut by a dash that closes on itself.
-priv fn marks(p: ui.Pen, r: f64, width: f64, count: f64, pattern: [f64]) needs { ui.Gtk } {
+priv fn marks(p: ui.Pen, r: f64, width: f64, count: f64, pattern: [f64], pink: bool) needs { ui.Gtk } {
     let step = 2.0 * std.f64.PI * r / count
     let cut: Vec<f64> = [part * step for part in pattern]
     p.apart() {
         ui.Gtk.dash(p, cut, cut.len().to_i32(), 0.0)
         ring(p, r)
-        p.rgba(0.80, 0.45, 0.95, 0.60)
+        if pink { p.rgba(1.0, 0.48, 0.94, 0.65) } else { p.rgba(0.60, 0.84, 1.0, 0.55) }
         ui.Gtk.line_width(p, width * 1.7)
         ui.Gtk.stroke_keep(p)
-        p.rgba(1.0, 0.97, 1.0, 0.9)
+        p.rgba(1.0, 0.98, 1.0, 0.95)
         p.stroke(width)
     }
 }
@@ -190,11 +226,12 @@ priv fn petals(p: ui.Pen, r: f64, wide: f64, count: u64) needs { ui.Gtk } {
     }
 }
 
-/// The circle around the origin: a band of runes with teeth, a lattice of six
-/// points, a flower, and three stars around it.
+/// Shaula's S04E13 firing circle: neon pink-magenta glow, rune band with inner
+/// teeth, interlaced hexagram and petals with beaded radial chains, an 8-petal
+/// flower in the centre, and three pentagrams outside at 120 degrees.
 priv fn circle(p: ui.Pen, r: f64) needs { ui.Gtk } {
     ring(p, r)
-    p.rgba(0.80, 0.56, 0.98, 0.26)
+    p.rgba(0.98, 0.54, 0.95, 0.22)
     p.fill()
     for i in 0u64..3 {
         let (s, c) = std.f64.sin_cos(i.to_f64() * std.f64.PI * 2.0 / 3.0)
@@ -203,23 +240,55 @@ priv fn circle(p: ui.Pen, r: f64) needs { ui.Gtk } {
             pentagram(p, r * 0.20, 0.0)
         }
     }
-    glow(p, 1.5, 1.0)
+    pink_glow(p, 1.6, 1.0)
     ring(p, r)
     ring(p, r * 0.86)
-    glow(p, 2.0, 1.0)
-    marks(p, r * 0.93, r * 0.07, 14.0, [0.16, 0.10, 0.07, 0.12, 0.26, 0.29])
-    marks(p, r * 0.835, r * 0.045, 72.0, [0.45, 0.55])
-    petals(p, r * 0.84, r * 0.34, 6)
-    ring(p, r * 0.43)
-    petals(p, r * 0.40, r * 0.13, 8)
+    pink_glow(p, 2.0, 1.0)
+    marks(p, r * 0.93, r * 0.07, 14.0, [0.16, 0.10, 0.07, 0.12, 0.26, 0.29], true)
+    marks(p, r * 0.835, r * 0.042, 72.0, [0.45, 0.55], true)
+    hexagram(p, r * 0.82, 0.0)
+    petals(p, r * 0.82, r * 0.28, 6)
+    ring(p, r * 0.42)
+    petals(p, r * 0.40, r * 0.12, 8)
     for i in 0u64..6 {
         let (s, c) = std.f64.sin_cos((i.to_f64() + 0.5) * std.f64.PI / 3.0)
-        ui.Gtk.move_to(p, s * r * 0.43, -c * r * 0.43)
-        ui.Gtk.line_to(p, s * r * 0.65, -c * r * 0.65)
-        ui.Gtk.sub_path(p)
-        ui.Gtk.arc(p, s * r * 0.70, -c * r * 0.70, r * 0.05, 0.0, 2.0 * std.f64.PI)
+        ui.Gtk.move_to(p, s * r * 0.42, -c * r * 0.42)
+        ui.Gtk.line_to(p, s * r * 0.82, -c * r * 0.82)
+        for step in [0.53f64, 0.64, 0.74] {
+            ui.Gtk.sub_path(p)
+            ui.Gtk.arc(p, s * r * step, -c * r * step, r * 0.030, 0.0, 2.0 * std.f64.PI)
+        }
     }
-    glow(p, 1.2, 1.0)
+    pink_glow(p, 1.2, 1.0)
+}
+
+/// Shaula's S04E02 sniper targeting reticle: pure white geometric rune ring and
+/// straight intersecting hexagram lines, without the pink floral motifs.
+priv fn reticle(p: ui.Pen, r: f64) needs { ui.Gtk } {
+    ring(p, r)
+    ring(p, r * 0.88)
+    ice_glow(p, 2.4, 1.0)
+    marks(p, r * 0.94, r * 0.065, 16.0, [0.14, 0.12, 0.08, 0.14, 0.24, 0.28], false)
+    hexagram(p, r * 0.88, 0.0)
+    ring(p, r * 0.54)
+    ice_glow(p, 1.8, 0.95)
+}
+
+/// Vol. 21 red laser-pointer dot locking the target centre before the shot lands.
+priv fn laser_dot(p: ui.Pen, x: f64, y: f64, a: f64) needs { ui.Gtk } {
+    if a <= 0.0 { return }
+    p.apart() {
+        ui.Gtk.translate(p, x, y)
+        ring(p, 13.0)
+        p.rgba(1.0, 0.08, 0.14, 0.26 * a)
+        p.fill()
+        ring(p, 5.2)
+        p.rgba(1.0, 0.14, 0.20, 0.86 * a)
+        p.fill()
+        ring(p, 2.2)
+        p.rgba(1.0, 0.92, 0.92, 0.98 * a)
+        p.fill()
+    }
 }
 
 /// The circle beside a region, seen from the side so that it faces its target.
@@ -234,15 +303,16 @@ priv fn gate(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
         ui.Gtk.translate(p, o.x, o.y)
         ui.Gtk.rotate(p, std.f64.atan2(o.to_y - o.y, o.to_x - o.x))
         ui.Gtk.scale(p, 0.50, 1.0)
-        art.haze(p, o.r * big * 1.6, 0.50 * a)
+        art.pink_haze(p, o.r * big * 1.65, 0.54 * a)
         ui.Gtk.rotate(p, (t - o.at) * 0.0021)
-        art.circle.press(p, big, big, a)
-        art.haze(p, o.r * big * 0.5, 0.75 * a)
+        art.mark.press(p, big, big, a)
+        art.pink_haze(p, o.r * big * 0.52, 0.78 * a)
     }
 }
 
-/// The sight on the middle: the circle turns until it locks while two rings close
-/// on the target. The light of the hit covers it, and it is gone before that fades.
+/// The S04E02 sight on the middle: the white geometric reticle turns until lock
+/// while two bright white concentric rings close onto the target, with a faint
+/// Vol. 21 red laser pinpoint before the glint swallows it.
 priv fn sight(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
     let open = settle(along(0.0, o.at * 0.8, t))
     let a = open * (1.0 - along(o.at, o.at + 45.0, t))
@@ -251,18 +321,20 @@ priv fn sight(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
         ui.Gtk.translate(p, o.to_x, o.to_y)
         p.apart() {
             ui.Gtk.rotate(p, std.f64.min(0.0, t - o.at) * 0.0022)
-            art.circle.press(p, 1.28 - 0.28 * open, 1.28 - 0.28 * open, a)
+            art.mark.press(p, 1.22 - 0.22 * open, 1.22 - 0.22 * open, a)
         }
-        for lag in [0.0f64, 40.0] {
+        for lag in [0.0f64, 38.0] {
             let shut = settle(along(lag, o.at * 0.85 + lag, t))
-            ring(p, o.r * (0.80 - 0.68 * shut) * (1.0 + lag / 100.0))
+            ring(p, o.r * (0.64 - 0.54 * shut) * (1.0 + lag / 100.0))
         }
-        glow(p, 3.4, a)
+        ice_glow(p, 3.6, a)
     }
+    let dot_a = along(0.0, 35.0, t) * (1.0 - along(o.at * 0.65, o.at, t))
+    laser_dot(p, o.to_x, o.to_y, dot_a * 0.85)
 }
 
-/// The shot coming at the viewer: a glint that grows until it hits, and then
-/// keeps growing into the light of the hit.
+/// The shot coming at the viewer: a tilted 4-point white/ice-blue glint as in
+/// S04E02 that grows until it hits and opens into the white flash.
 priv fn glint(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
     let near = along(20.0, o.at, t)
     let past = along(o.at, o.at + 60.0, t)
@@ -271,82 +343,71 @@ priv fn glint(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
     let size = near * near * (1.0 + 0.7 * past)
     p.apart() {
         ui.Gtk.translate(p, o.to_x, o.to_y)
-        art.haze(p, o.r * (0.15 + 0.75 * size), a)
-        flare(p, o.r * (0.3 + 1.2 * size), 2.0 + 5.0 * near, a)
-        flare(p, 2.0 + 3.0 * near, o.r * (0.2 + 0.8 * size), a)
+        art.haze(p, o.r * (0.14 + 0.72 * size), a)
+        ui.Gtk.rotate(p, 0.34)
+        flare(p, o.r * (0.30 + 1.15 * size), 2.0 + 5.0 * near, a)
+        flare(p, 2.0 + 3.0 * near, o.r * (0.20 + 0.78 * size), a)
     }
 }
 
-/// The line of mana, then the needle that follows it.
+/// The Vol. 21 red laser dot on the target centre, then the straight white
+/// Hell's Snipe needle with an ice-blue halo that pierces it.
 priv fn needle(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
     let (dx, dy) = (o.to_x - o.x, o.to_y - o.y)
     let long = std.f64.max(1.0, std.f64.hypot(dx, dy))
     let since = t - o.at
     let fly = o.land - o.at
     let gone = fly + o.fade
+    if t < o.land {
+        let dot_a = settle(along(0.0, 45.0, t))
+        laser_dot(p, o.to_x, o.to_y, dot_a)
+    }
+    if since < 0.0 || since >= gone { return }
     p.apart() {
         ui.Gtk.translate(p, o.x, o.y)
         ui.Gtk.rotate(p, std.f64.atan2(dy, dx))
-        // The mana stays ahead of the needle until it gets there.
         let from = long * along(0.0, fly, since)
-        let to = long * settle(along(-o.at, -35.0, since))
-        if from < to {
-            p.line(from, 0.0, to, 0.0)
-            thread(p, 1.5)
+        let tail = long * settle(along(fly * 0.85, gone, since)) * 0.96
+        let left = 1.0 - along(fly, gone, since)
+        let width = o.r * 0.12 * left * left + 0.5
+        // Cold ice-blue glow pulled along the white needle.
+        p.apart() {
+            ui.Gtk.translate(p, tail + (from - tail) * 0.62, 0.0)
+            ui.Gtk.scale(p, std.f64.max(1.0, (from - tail) * 0.62), width * 5.2)
+            art.haze(p, 1.0, 0.92 * left)
         }
-        if since >= 0.0 && since < gone {
-            let tail = long * settle(along(fly * 0.9, gone, since)) * 0.96
-            let left = 1.0 - along(fly, gone, since)
-            let width = o.r * 0.20 * left * left + 0.4
-            // The light around it: a round haze, pulled along the needle.
-            p.apart() {
-                ui.Gtk.translate(p, tail + (from - tail) * 0.60, 0.0)
-                ui.Gtk.scale(p, std.f64.max(1.0, (from - tail) * 0.62), width * 4.6)
-                art.haze(p, 1.0, 0.9 * left)
-            }
-            blade(p, tail, from, width * 1.25)
-            p.rgba(0.80, 0.78, 1.0, 0.75 * left)
-            p.fill()
-            blade(p, tail, from, width * 0.62)
-            p.rgba(1.0, 1.0, 1.0, 0.98)
-            p.fill()
-        }
+        blade(p, tail, from, width * 1.35)
+        p.rgba(0.28, 0.64, 1.0, 0.34 * left)
+        ui.Gtk.line_width(p, width * 2.2)
+        ui.Gtk.stroke_keep(p)
+        p.rgba(0.68, 0.90, 1.0, 0.85 * left)
+        p.fill()
+        blade(p, tail, from, width * 0.58)
+        p.rgba(1.0, 1.0, 1.0, 1.0)
+        p.fill()
     }
 }
 
-/// A thin line that shows on any page: its violet holds on white ones and its
-/// core on dark ones.
-priv fn thread(p: ui.Pen, width: f64) needs { ui.Gtk } {
-    p.rgba(0.50, 0.16, 0.86, 0.28)
-    ui.Gtk.line_width(p, width * 5.0)
-    ui.Gtk.stroke_keep(p)
-    p.rgba(0.62, 0.22, 0.92, 0.85)
-    ui.Gtk.line_width(p, width * 2.0)
-    ui.Gtk.stroke_keep(p)
-    p.rgba(1.0, 0.93, 1.0, 1.0)
-    p.stroke(width * 0.8)
-}
-
-/// A needle lying on the x axis, thickest near its point.
+/// A long, straight, sharp needle of light lying on the x axis.
 priv fn blade(p: ui.Pen, tail: f64, head: f64, half: f64) needs { ui.Gtk } {
     let long = head - tail
-    let point = head + half
+    let point = head + half * 2.2
     ui.Gtk.move_to(p, tail, 0.0)
-    ui.Gtk.curve_to(p, tail + long * 0.45, -half * 0.35, tail + long * 0.78, -half * 1.5, point, 0.0)
-    ui.Gtk.curve_to(p, tail + long * 0.78, half * 1.5, tail + long * 0.45, half * 0.35, tail, 0.0)
+    ui.Gtk.curve_to(p, tail + long * 0.35, -half * 0.45, tail + long * 0.82, -half * 1.15, point, 0.0)
+    ui.Gtk.curve_to(p, tail + long * 0.82, half * 1.15, tail + long * 0.35, half * 0.45, tail, 0.0)
     ui.Gtk.close_path(p)
 }
 
-/// A thin diamond through the middle, white with a hint of cyan at its ends.
+/// A thin diamond through the middle, white with a cold ice-blue rim.
 priv fn flare(p: ui.Pen, across: f64, up: f64, a: f64) needs { ui.Gtk } {
     for layer in 0u64..2 {
-        let k = if layer == 0 { 1.0 } else { 0.6 }
+        let k = if layer == 0 { 1.0 } else { 0.56 }
         ui.Gtk.move_to(p, -across * k, 0.0)
         ui.Gtk.line_to(p, 0.0, -up * k)
         ui.Gtk.line_to(p, across * k, 0.0)
         ui.Gtk.line_to(p, 0.0, up * k)
         ui.Gtk.close_path(p)
-        if layer == 0 { p.rgba(0.66, 0.86, 1.0, 0.75 * a) } else { p.rgba(1.0, 1.0, 1.0, a) }
+        if layer == 0 { p.rgba(0.48, 0.80, 1.0, 0.78 * a) } else { p.rgba(1.0, 1.0, 1.0, a) }
         p.fill()
     }
 }
@@ -362,7 +423,7 @@ priv fn flash(d: ui.Obj, s: Strike, since: f64) needs { ui.Gtk } {
         let left = 1.0 - along(35.0, s.shot.fade, since)
         0.82 * left * left
     }
-    d.tint(s.x, s.y, s.w, s.h, 1.0, 0.99, 1.0, a)
+    d.tint(s.x, s.y, s.w, s.h, 1.0, 1.0, 1.0, a)
 }
 
 /// Darkens the edges more than the middle before a head-on hit, which would not
@@ -390,7 +451,7 @@ priv fn frame(d: ui.Obj, s: Strike, since: f64) needs { ui.Gtk } {
         if h <= 0.0 { continue }
         d.part(x, y, w, h) { p =>
             p.round(s.x, s.y, s.w, s.h, 2.0)
-            glow(p, 0.6 + 1.6 * edge, edge)
+            ice_glow(p, 0.6 + 1.6 * edge, edge)
         }
     }
 }
