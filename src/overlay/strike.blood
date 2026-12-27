@@ -1,11 +1,11 @@
 namespace shaula.overlay
 
 /// The attack after a capture. A region gets a needle of light from a magic
-/// circle beside it. A whole screen gets one great beam: a sight closes on the
-/// middle, a glint shows where she is, and the beam roars across until it lands.
+/// circle beside it. A whole screen is hit head-on: a sight closes on the middle
+/// around a glint that grows, and the hit is one quick flash over everything.
 /// `scripts/make-sounds.py` has the same times, in milliseconds.
 const NEEDLE: Port = Port { x: 0.0, y: 0.0, r: 0.0, to_x: 0.0, to_y: 0.0, at: 110.0, land: 155.0, fade: 520.0 }
-const BEAM: Port = Port { x: 0.0, y: 0.0, r: 0.0, to_x: 0.0, to_y: 0.0, at: 260.0, land: 825.0, fade: 700.0 }
+const BURST: Port = Port { x: 0.0, y: 0.0, r: 0.0, to_x: 0.0, to_y: 0.0, at: 220.0, land: 220.0, fade: 560.0 }
 
 /// Where the shot comes from, the size of its magic circle, the point it aims
 /// at, when it leaves and lands, and how long the hit takes to fade.
@@ -84,12 +84,10 @@ fn snipe(r: Region, b: Spot, scale: i32) -> Strike needs { ui.Gtk } {
     Strike { x, y, w, h, big: false, shot: o, art: draw_art(o.r, scale) }
 }
 
-/// One great beam through the middle of the screen.
-fn cannon(b: Spot, scale: i32) -> Strike needs { ui.Gtk } {
+/// A shot at the whole screen, straight from the front.
+fn burst(b: Spot, scale: i32) -> Strike needs { ui.Gtk } {
     let (w, h) = (b.x.to_f64(), b.y.to_f64())
-    let o = BEAM
-    o.x = w * 0.13
-    o.y = h * 0.11
+    let o = BURST
     o.to_x = w / 2.0
     o.to_y = h / 2.0
     o.r = std.f64.min(w, h) * 0.27
@@ -212,95 +210,52 @@ priv fn gate(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
 }
 
 /// The sight on the middle of the screen: the circle turns until it locks while
-/// two rings close on the target, and the beam blows it away.
+/// two rings close on the target, and the hit blows it away.
 priv fn sight(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
     let open = settle(along(0.0, o.at * 0.8, t))
-    let gone = along(o.at + 20.0, o.at + 190.0, t)
+    let gone = along(o.at, o.at + 170.0, t)
     let a = open * (1.0 - gone)
     if a <= 0.0 { return }
     p.apart() {
         ui.Gtk.translate(p, o.to_x, o.to_y)
         p.apart() {
             ui.Gtk.rotate(p, std.f64.min(0.0, t - o.at) * 0.0022)
-            stamp(p, art.circle, o.r * REACH, 1.28 - 0.28 * open + 0.22 * gone, a)
+            stamp(p, art.circle, o.r * REACH, 1.28 - 0.28 * open + 0.60 * gone, a)
         }
         for lag in [0.0f64, 40.0] {
             let shut = settle(along(lag, o.at * 0.85 + lag, t))
-            ring(p, o.r * (0.80 - 0.68 * shut) * (1.0 + lag / 100.0))
+            ring(p, o.r * (0.80 - 0.68 * shut + 1.2 * gone) * (1.0 + lag / 100.0))
         }
         glow(p, 3.4, a)
     }
 }
 
-/// The glint on the tower, stretched along the shot.
+/// The shot coming at the viewer, a glint that grows until it hits.
 priv fn glint(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
-    let a = settle(along(20.0, 130.0, t)) * (1.0 - along(o.at + 60.0, o.at + 300.0, t))
-    if a <= 0.0 { return }
+    let near = along(20.0, o.at, t)
+    if near <= 0.0 || t >= o.at { return }
     p.apart() {
-        ui.Gtk.translate(p, o.x, o.y)
-        art.haze(p, o.r * 0.42 * a, a)
-        flare(p, 3.5 * a, o.r * 0.42 * a, a)
-        ui.Gtk.rotate(p, std.f64.atan2(o.to_y - o.y, o.to_x - o.x))
-        flare(p, o.r * 0.95 * a, 4.0 * a, a)
+        ui.Gtk.translate(p, o.to_x, o.to_y)
+        art.haze(p, o.r * (0.15 + 0.75 * near * near), near)
+        flare(p, o.r * (0.3 + 1.9 * near * near), 2.0 + 5.0 * near, near)
+        flare(p, 2.0 + 3.0 * near, o.r * (0.2 + 0.8 * near * near), near)
     }
 }
 
-/// A cone from the origin along the x axis, with a point where it has got to.
-priv fn cone(p: ui.Pen, head: f64, half: f64) needs { ui.Gtk } {
-    ui.Gtk.move_to(p, 0.0, 0.0)
-    ui.Gtk.line_to(p, head, -half)
-    ui.Gtk.curve_to(p, head + half * 1.4, -half * 0.8, head + half * 2.2, -half * 0.2, head + half * 3.0, 0.0)
-    ui.Gtk.curve_to(p, head + half * 2.2, half * 0.2, head + half * 1.4, half * 0.8, head, half)
-    ui.Gtk.close_path(p)
+/// The light of the hit, which reaches the corners in a few frames. The white of
+/// the flash hides it at first; its violet is what lingers on white pages.
+priv fn blaze(p: ui.Pen, s: Strike, since: f64) needs { ui.Gtk } {
+    if since < 0.0 { return }
+    p.apart() {
+        ui.Gtk.translate(p, s.shot.to_x, s.shot.to_y)
+        s.art.haze(p, std.f64.hypot(s.w, s.h) * (0.30 + 0.55 * settle(along(0.0, 90.0, since))), 1.0 - along(80.0, 340.0, since))
+    }
 }
 
 /// A fixed number from 0 to 1 for each `n`, spread without a pattern to see.
 priv fn loose(n: f64) -> f64 { (n * 0.618034 + 0.31 * (n * 0.7548777) % 1.0) % 1.0 }
 
-/// The great beam, `far` long: thin at the tower and wide where it leaves the
-/// screen. Flat layers instead of a gradient, which cairo fills many times
-/// slower at this size.
-priv fn beam(p: ui.Pen, o: Port, far: f64, t: f64) needs { ui.Gtk } {
-    let since = t - o.at
-    let left = 1.0 - along(o.land, o.land + 420.0, t)
-    if since < 0.0 || left <= 0.0 { return }
-    let head = far * settle(along(0.0, 130.0, since))
-    let roar = (0.45 + 0.55 * along(0.0, 200.0, since)) * (1.0 - along(o.land - 70.0, o.land + 10.0, t))
-    let shake = 1.0 + 0.05 * std.f64.sin(t * 0.110) + 0.035 * std.f64.sin(t * 0.047)
-    let half = (o.r * 0.66 * roar * shake + 5.0 * left) * head / far
-    p.apart() {
-        ui.Gtk.translate(p, o.x, o.y)
-        ui.Gtk.rotate(p, std.f64.atan2(o.to_y - o.y, o.to_x - o.x))
-        if roar > 0.0 { streaks(p, far, since, roar) }
-        for i in 0u64..11 {
-            let out = 1.0 - i.to_f64() / 10.0
-            cone(p, head, half * (0.48 + 1.6 * out * out))
-            p.rgba(0.92 - 0.64 * out, 0.95 - 0.57 * out, 1.0, (0.48 - 0.38 * out) * left)
-            p.fill()
-        }
-        cone(p, head, half * 0.42)
-        p.rgba(1.0, 1.0, 1.0, left)
-        p.fill()
-    }
-}
-
-/// Lines of speed that fly out from the tower, around the beam.
-priv fn streaks(p: ui.Pen, far: f64, since: f64, a: f64) needs { ui.Gtk } {
-    for i in 0u64..34 {
-        let n = i.to_f64()
-        let lane = loose(n) - 0.5
-        let go = (n * 0.37 + since * (0.0022 + 0.0006 * (n % 4.0))) % 1.0
-        let long = far * (0.10 + 0.05 * (n % 3.0))
-        p.apart() {
-            ui.Gtk.rotate(p, lane * 1.15)
-            p.line(go * far, 0.0, go * far + long, 0.0)
-            p.rgba(0.45 + 0.1 * (n % 5.0), 0.80, 1.0, 0.80 * a * std.f64.min(1.0, go * 2.0))
-            p.stroke(1.0 + (2.0 + n % 4.0) * go)
-        }
-    }
-}
-
-/// What the beam leaves: a wave along the ground and motes that rise.
+/// What the hit leaves: a wave along the ground and motes that rise.
 priv fn ashes(p: ui.Pen, o: Port, t: f64) needs { ui.Gtk } {
     let since = t - o.land
     if since < 0.0 { return }
@@ -433,14 +388,14 @@ priv fn flare(p: ui.Pen, across: f64, up: f64, a: f64) needs { ui.Gtk } {
     }
 }
 
-/// The captured area lights up once, with the hit. Before that a great beam
-/// darkens the screen, or it would not show on white pages. Never more than one
-/// flash: fast ones can cause seizures.
+/// The captured area lights up once, with the hit. A whole screen darkens a
+/// little before it, or the flash would not show on white pages. Never more than
+/// one flash: fast ones can cause seizures.
 priv fn flash(p: ui.Pen, s: Strike, t: f64) needs { ui.Gtk } {
     let since = t - s.shot.land
-    let dark = if s.big { 0.50 * along(s.shot.at - 60.0, s.shot.at + 120.0, t) * (1.0 - along(0.0, 420.0, since)) } else { 0.0 }
-    let lit = if since < 0.0 { 0.0 } else { 1.0 - along(0.0, if s.big { 340.0 } else { 260.0 }, since) }
-    let white = (if s.big { 0.76 } else { 0.62 }) * lit * lit
+    let dark = if s.big { 0.45 * along(40.0, s.shot.at, t) * (1.0 - along(0.0, 60.0, since)) } else { 0.0 }
+    let lit = if since < 0.0 { 0.0 } else { 1.0 - along(if s.big { 35.0 } else { 0.0 }, 260.0, since) }
+    let white = (if s.big { 0.96 } else { 0.62 }) * lit * lit
     // Both in one fill: the light over the dark.
     let a = white + dark * (1.0 - white)
     if a <= 0.0 { return }
@@ -479,10 +434,10 @@ fn Strike.paint(s: Strike, d: ui.Obj, t: f64) needs { ui.Gtk } {
     if s.big {
         // One piece: each costs as much as its area, and here they all overlap.
         d.part(0.0, 0.0, s.w, s.h) { p =>
+            blaze(p, s, t - o.land)
             flash(p, s, t)
-            glint(p, o, s.art, t)
             sight(p, o, s.art, t)
-            beam(p, o, std.f64.hypot(s.w - o.x, s.h - o.y), t)
+            glint(p, o, s.art, t)
             ashes(p, o, t)
             hit(p, o, s.art, t, o.r * 1.75, 30)
         }
@@ -544,7 +499,7 @@ priv fn play(args: Vec<str>) needs { shaula.Sys, ui.Gtk, Layer, std.Unsafe } {
             let scale = ui.Gtk.pixel_ratio(canvas)
             plan = .Some(match place {
                 .Some((_, c)) if area.len() == 4 => snipe(Region { x: area[0] - c.x, y: area[1] - c.y, w: area[2], h: area[3] }, size, scale)
-                _ => cannon(size, scale)
+                _ => burst(size, scale)
             })
         }
         let .Some(s) = plan else { continue }

@@ -13,7 +13,7 @@ from scipy import signal
 
 RATE = 48000
 NEEDLE_AT, NEEDLE_LAND = 0.110, 0.155
-BEAM_AT, BEAM_LAND = 0.260, 0.825
+BURST_AT = 0.220
 OUT = pathlib.Path(__file__).resolve().parent.parent / "data/sounds"
 rng = np.random.default_rng(11)
 
@@ -64,18 +64,6 @@ def impact(weight=1.0):
     return (weight * (thump * 0.85 + burst * 0.38) + glass * 0.13) * np.minimum(1, (t[-1] - t) / 0.15)
 
 
-def roar(seconds):
-    """The great beam passing: torn air over a low growl, closing at the end."""
-    t = clock(seconds)
-    p = t / seconds
-    noise = rng.standard_normal(t.size)
-    air = band(noise, 700, 7000) * (0.8 + 0.2 * np.sin(2 * np.pi * 17 * t))
-    growl = band(noise, 45, 190) * 2.6
-    whine = sum(np.sin(2 * np.pi * np.cumsum(hz * (1 + 0.5 * np.sin(np.pi * p))) / RATE) for hz in (1900, 2870)) * 0.10
-    body = air * 0.55 + growl * np.minimum(1, (1 - p) / 0.35) + whine
-    return body * np.minimum(1, t / 0.006) * np.minimum(1, (seconds - t) / 0.03)
-
-
 def put(track, x, at, pan):
     """Adds x at a time in seconds; pan goes from -1, left, to 1, right."""
     i = int(at * RATE)
@@ -114,16 +102,15 @@ def snipe():
     finish(track, "snipe.ogg", -11)
 
 
-def beam():
-    track = np.zeros((int(2.0 * RATE), 2))
-    put(track, charge(BEAM_AT) * 0.8, 0, -0.5)
-    put(track, shot() * 0.8, BEAM_AT, -0.3)
-    put(track, roar(BEAM_LAND - BEAM_AT) * 0.55, BEAM_AT, 0)
-    put(track, impact(1.5), BEAM_LAND, 0)
-    finish(track, "beam.ogg", -11)
+def burst():
+    track = np.zeros((int(1.5 * RATE), 2))
+    put(track, charge(BURST_AT), 0, 0)
+    put(track, shot(), BURST_AT, 0)
+    put(track, impact(1.6), BURST_AT, 0)
+    finish(track, "burst.ogg", -10)
 
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     snipe()
-    beam()
+    burst()

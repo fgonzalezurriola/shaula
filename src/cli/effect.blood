@@ -6,7 +6,7 @@ namespace shaula.cli
 /// of the contract scripts.
 fn strike(p: Plan, c: shaula.Config, at: Option<shaula.Area>) needs { Host } {
     if p.headless || p.quiet || shaula.var("SHAULA_RUNTIME_CAPTURE_HELPER") is .Some(_) { return }
-    if c.effect_sound { play(if at is .Some(_) { "snipe.ogg" } else { "beam.ogg" }) }
+    if c.effect_sound { play(if at is .Some(_) { "snipe.ogg" } else { "burst.ogg" }) }
     if !c.effect_visual || shaula.var("SHAULA_OVERLAY_HELPER_BIN") is .Some(_) { return }
     let argv: Vec<str> = [shaula.helper("SHAULA_OVERLAY_HELPER_BIN", "shaula-overlay"), "--strike"]
     argv.push(if at is .Some(a) { a.text() } else { "screen" })

@@ -105,7 +105,7 @@ foreach kind : ['apps', 'actions']
     install_dir: datadir / 'icons' / 'hicolor' / 'scalable',
   )
 endforeach
-install_data('data/sounds/snipe.ogg', 'data/sounds/beam.ogg', install_dir: datadir / 'shaula' / 'sounds')
+install_data('data/sounds/snipe.ogg', 'data/sounds/burst.ogg', install_dir: datadir / 'shaula' / 'sounds')
 foreach version : ['noctalia', 'noctalia-v5']
   install_subdir(
     'integrations' / version / 'shaula',
