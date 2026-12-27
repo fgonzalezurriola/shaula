@@ -75,13 +75,13 @@ coding rules.
 
 After a capture Shaula plays the attack of the character it shares its name
 with, Shaula from Re:Zero. For an area, a magic circle opens beside it, a line
-of mana ties it to the target, and a needle of light follows the line and lands
-in orange and lavender stars. A whole screen or a window is hit head-on: a sight
-closes on the middle around a growing glint, and the hit is one quick flash over
-the whole screen that leaves a wave and motes that rise. The circle follows the
-one in episode 13 of season 4, and the sight the one in episode 2 (22:15). The
-drawing and the sounds are made from scratch; no art or audio of the series is in
-the repository, which is public.
+of mana ties it to the target, and a needle of light follows the line and lights
+the area up. A whole screen or a window is hit head-on: a sight closes on the
+middle around a growing glint, and the hit is one quick flash over the whole
+screen. Neither leaves an explosion at the target, by the owner's choice. The
+circle follows the one in episode 13 of season 4, and the sight the one in
+episode 2 (22:15). The drawing and the sounds are made from scratch; no art or
+audio of the series is in the repository, which is public.
 
 - `src/cli/effect.blood` starts it, `src/overlay/strike.blood` draws it, and
   `scripts/make-sounds.py` makes `data/sounds/*.ogg`. The script and the drawing
