@@ -231,14 +231,20 @@ fn take(mut p: Plan, c: shaula.Config, r: shaula.Runtime, given: Option<shaula.A
     }
     // A frozen frame already holds the picture, so its effect can start now.
     let still = spot is .Some(g) && g.frame is .Some(_)
-    if still && spot is .Some(g) { strike(p, c, .Some(g.at)) }
-    let shot = try shoot(p, c, r, spot)
+    if still && spot is .Some(g) { strike(p, c, .Region(g.at)) }
+    // Asked once: the effect has to hit the screen the picture shows.
+    let screen: Option<str> = if !p.fullscreen() || shaula.var("SHAULA_RUNTIME_CAPTURE_HELPER") is .Some(_) { .None }
+        else if p.output_name is .Some(name) { .Some(name.clone()) }
+        else { shaula.focused_output() }
+    let shot = try shoot(p, c, r, spot, screen)
     if spot is .Some(g) { drop_frame(g) }
     let shot = match shot {
         .Ok(s) => s.clone()
         .Err(s) => { fail s.clone() }
     }
-    if !still { strike(p, c, if spot is .Some(g) { .Some(g.at) } else { .None }) }
+    if !still {
+        strike(p, c, if spot is .Some(g) { .Region(g.at) } else if screen is .Some(name) { .Screen(name.clone()) } else { .Everything })
+    }
     // An explicit region is a program's; `previous-area` belongs to the user.
     if spot is .Some(g) && given is .None { let _ = shaula.remember_area(g.at) }
     if p.copy {
@@ -271,8 +277,9 @@ fn target(p: Plan, c: shaula.Config) -> Option<str> needs { Host } {
     (try shaula.unique_path(dir, c.filename_template)).ok()
 }
 
-/// Takes the picture and checks that a whole PNG came out.
-fn shoot(p: Plan, c: shaula.Config, r: shaula.Runtime, spot: Option<Region>) -> Shot needs { Host } fails { Stop } {
+/// Takes the picture and checks that a whole PNG came out. `screen` is the
+/// output a fullscreen capture shows, when it is known.
+fn shoot(p: Plan, c: shaula.Config, r: shaula.Runtime, spot: Option<Region>, screen: Option<str>) -> Shot needs { Host } fails { Stop } {
     let .Some(path) = target(p, c) else { fail stop(p.command, "ERR_OUTPUT_PATH_INVALID", "output path is not writable") }
     if (try shaula.make_dirs(shaula.parent(path), 0o755)) is .Err(_) { fail stop(p.command, "ERR_OUTPUT_PATH_INVALID", "output path is not writable") }
     if shaula.flag("SHAULA_INJECT_UNKNOWN_FAILURE") == .Some(true) { fail stop(p.command, "ERR_UNKNOWN_UNMAPPED", "injected unknown failure") }
@@ -285,8 +292,8 @@ fn shoot(p: Plan, c: shaula.Config, r: shaula.Runtime, spot: Option<Region>) -> 
     }
     if r.backend is .Portal {
         ask_portal(p, path)?
-        if p.fullscreen() { wider = !keep_active_output(path) }
-    } else { wider = run_grim(p, r, spot, path)? }
+        if p.fullscreen() { wider = !keep_active_output(path, screen) }
+    } else { wider = run_grim(p, r, spot, screen, path)? }
     let .Some((w, h)) = shaula.png_size(path) else {
         fail stop(p.command, "ERR_CAPTURE_BACKEND_UNAVAILABLE", "capture backend did not produce a valid PNG")
     }
@@ -300,7 +307,7 @@ fn no_backend(p: Plan) -> Stop { stop(p.command, "ERR_CAPTURE_BACKEND_UNAVAILABL
 
 /// Runs grim, or the stand-in tests configure. True when the focused output is
 /// unknown and grim took every output instead.
-fn run_grim(p: Plan, r: shaula.Runtime, spot: Option<Region>, path: str) -> bool needs { Host } fails { Stop } {
+fn run_grim(p: Plan, r: shaula.Runtime, spot: Option<Region>, screen: Option<str>, path: str) -> bool needs { Host } fails { Stop } {
     let argv: Vec<str> = []
     let wider = false
     if shaula.var("SHAULA_RUNTIME_CAPTURE_HELPER") is .Some(stand_in) {
@@ -310,7 +317,7 @@ fn run_grim(p: Plan, r: shaula.Runtime, spot: Option<Region>, path: str) -> bool
         argv.push(grim)
         if spot is .Some(g) { argv.push("-g"); argv.push(g.at.text()) }
         else if p.fullscreen() {
-            match p.output_name.clone() ?? shaula.focused_output() ?? "" {
+            match screen.clone() ?? "" {
                 "" => { wider = true }
                 name => { argv.push("-o"); argv.push(name) }
             }
@@ -349,11 +356,11 @@ fn ask_portal(p: Plan, path: str) needs { Host } fails { Stop } {
 
 /// Portals return the whole desktop, so fullscreen keeps the active output.
 /// False when it is unknown or the image does not match the layout.
-fn keep_active_output(path: str) -> bool needs { Host } {
+fn keep_active_output(path: str, screen: Option<str>) -> bool needs { Host } {
     if std.sys.Env.var("SHAULA_COMPOSITOR") is .Some(_) { return true }
     let .Some(w) = shaula.wayland(std.sys.Env.var("WAYLAND_DISPLAY")) else { return true }
     if w.outputs.len() <= 1 { return true }
-    let name = shaula.focused_output() ?? { return false }
+    let name = screen.clone() ?? { return false }
     let left = w.outputs[0].x
     let top = w.outputs[0].y
     let right = left

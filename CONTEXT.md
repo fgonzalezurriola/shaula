@@ -76,26 +76,37 @@ coding rules.
 After a capture Shaula plays the attack of the character it shares its name
 with, Shaula from Re:Zero. For an area, a magic circle opens beside it, a line
 of mana ties it to the target, and a needle of light follows the line and lights
-the area up. A whole screen or a window is hit head-on: a sight closes on the
-middle around a growing glint, and the hit is one quick flash over the whole
-screen. Neither leaves an explosion at the target, by the owner's choice. The
+the area up. A whole screen, or an area that leaves no room beside it, is hit head-on:
+a sight closes on the middle around a growing glint, and the hit is one quick
+white flash over everything that was captured, on every screen with
+`all-screens`. Neither leaves an explosion at the target, by the owner's choice. The
 circle follows the one in episode 13 of season 4, and the sight the one in
 episode 2 (22:15). The drawing and the sounds are made from scratch; no art or
 audio of the series is in the repository, which is public.
 
-- `src/cli/effect.blood` starts it, `src/overlay/strike.blood` draws it, and
-  `scripts/make-sounds.py` makes `data/sounds/*.ogg`. The script and the drawing
-  share the same times (`NEEDLE` and `BURST`), so change both together.
-- The overlay paints on the CPU, so a frame costs what its area does. The circle
-  and the light are drawn once and only turned, stretched and faded after that, and
-  a whole screen is a single piece.
+- `src/core/effect.blood` starts and ends it, `src/overlay/strike.blood` draws it,
+  and `scripts/make-sounds.py` makes `data/sounds/*.ogg`. The script and the
+  drawing share the same times (`NEEDLE` and `BURST`), so change both together.
+- One process, `shaula-overlay --strike`, owns the picture and the sound player.
+  It starts the player before GTK, because each needs 50 to 100 ms to begin:
+  measured on a silent PipeWire server, sound and picture start within 35 ms of
+  each other. It lives until both are over, and `effect.lock` holds both ids.
+- Preview opens about 95 ms after the needle lands (measured with a GPU), so the
+  light of an area has to be nearly gone by then.
+- The overlay paints on the CPU, so a frame costs what its area does. The circle,
+  the light and the shade are drawn once and only turned, stretched and faded
+  after that. Cairo is slow at stretching and fading at once, so `Stamp.press`
+  does one after the other. The flash is a plain GTK colour, not a piece.
 - `sounds/snipe.ogg` and `sounds/burst.ogg` next to the configuration replace the
   bundled ones. Clips cut from the series belong there and never in `data/`.
 - It must never reach an image: it starts after the pixels are taken, and the
-  next capture ends one that is still playing (`shaula.stop_effect`).
-- `[effects] visual` and `sound` turn it off, as do the two switches in Settings.
-  `--headless` captures and the contract scripts never play it.
-- The C version and older builds refuse a configuration with `[effects]`.
+  next capture ends one that is still playing, sound included
+  (`shaula.stop_effect`).
+- `[effects] visual`, `sound` and `volume` control it, also from Settings, where
+  "Try it" plays the form as it is. `--headless` captures and the contract scripts
+  never play it.
+- The C version and older builds refuse a configuration with `[effects]`, so that
+  section is written only once one of its keys differs from the default.
 
 ## CLI and agent contract
 

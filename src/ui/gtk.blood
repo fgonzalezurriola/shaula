@@ -225,6 +225,9 @@ pub extern service Gtk {
     fn list_item(l: Obj, i: u32) -> Obj = "g_list_model_get_item"
     fn monitor_name(m: Obj) -> Option<std.ffi.CStr> = "gdk_monitor_get_connector"
     fn monitor_box(m: Obj, mut c: Cells) = "gdk_monitor_get_geometry"
+    fn monitor_ratio(m: Obj) -> i32 = "gdk_monitor_get_scale_factor"
+    /// Sends what is waiting, for a program about to stop listening.
+    fn display_flush(d: Obj) = "gdk_display_flush"
     fn surface(w: Obj) -> Obj = "gtk_native_get_surface"
     fn surface_input(s: Obj, area: u64) = "gdk_surface_set_input_region"
     fn no_area() -> u64 = "cairo_region_create"
@@ -233,6 +236,7 @@ pub extern service Gtk {
 
     fn snapshot() -> Obj = "gtk_snapshot_new"
     fn snapshot_cairo(s: Obj, b: Box4) -> Pen = "gtk_snapshot_append_cairo"
+    fn snapshot_tint(s: Obj, c: Tint, b: Box4) = "gtk_snapshot_append_color"
     fn snapshot_done(s: Obj, size: Box4) -> Obj = "gtk_snapshot_free_to_paintable"
 
     fn image(format: i32, w: i32, h: i32) -> Image = "cairo_image_surface_create"

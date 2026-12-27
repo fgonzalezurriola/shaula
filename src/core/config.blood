@@ -32,6 +32,8 @@ pub struct Config {
     pub notify_thumbnails: bool = true
     pub effect_visual: bool = true
     pub effect_sound: bool = true
+    /// From 0 to 100.
+    pub effect_volume: u32 = 100
     pub window_mode: str = "floating"
     pub focused: bool = true
     pub close_on_save: bool = true
@@ -54,7 +56,7 @@ pub fn Config.for_mode(c: Config, m: Mode) -> After { c.after[m.index()] }
 /// Every key in the order the file has them, and the `config save` flag that
 /// sets it. Reading, writing and the flags all go through this table, so a
 /// key cannot exist in only one of them.
-priv const KEYS: [(str, str); 29] = [
+priv const KEYS: [(str, str); 30] = [
     ("capture.region_capture_mode", "--region-mode")
     ("capture.after.save_folder", "--save-folder")
     ("capture.after.filename_template", "--filename-template")
@@ -75,6 +77,7 @@ priv const KEYS: [(str, str); 29] = [
     ("notifications.thumbnails", "--notifications-thumbnails")
     ("effects.visual", "--effects-visual")
     ("effects.sound", "--effects-sound")
+    ("effects.volume", "--effects-volume")
     ("preview.window.mode", "--preview-mode")
     ("preview.window.focused", "--focused")
     ("preview.window.close_preview_on_save", "--close-preview-on-save")
@@ -167,6 +170,7 @@ pub fn Config.put(mut c: Config, path: str, raw: str) -> bool {
         "notifications.thumbnails" => { let .Some(v) = on else { return false }; c.notify_thumbnails = v }
         "effects.visual" => { let .Some(v) = on else { return false }; c.effect_visual = v }
         "effects.sound" => { let .Some(v) = on else { return false }; c.effect_sound = v }
+        "effects.volume" => { let .Some(n) = int32(raw) else { return false }; if n < 0 || n > 100 { return false }; c.effect_volume = n.to_u32() }
         "preview.window.focused" => { let .Some(v) = on else { return false }; c.focused = v }
         "preview.window.close_preview_on_save" => { let .Some(v) = on else { return false }; c.close_on_save = v }
         _ => { return false }
@@ -203,6 +207,7 @@ pub fn Config.at(c: Config, path: str) -> Option<str> {
         "notifications.thumbnails" => .Some("${c.notify_thumbnails}")
         "effects.visual" => .Some("${c.effect_visual}")
         "effects.sound" => .Some("${c.effect_sound}")
+        "effects.volume" => .Some("${c.effect_volume}")
         "preview.window.focused" => .Some("${c.focused}")
         "preview.window.close_preview_on_save" => .Some("${c.close_on_save}")
         _ => .None
@@ -318,9 +323,15 @@ priv fn push_line(mut out: str, line: str) {
     out.push("\n")
 }
 
+/// Versions without the capture effect refuse a file that mentions it, so its
+/// keys are added only once they say something other than the default.
+priv fn worth_adding(c: Config, path: str) -> bool {
+    section_of(path) != "effects" || c.at(path) != Config.new().at(path)
+}
+
 priv fn push_missing(mut out: str, c: Config, section: str, seen: Vec<str>) {
     for k in KEYS {
-        if section_of(k.0) != section || seen.contains(k.0) { continue }
+        if section_of(k.0) != section || seen.contains(k.0) || !worth_adding(c, k.0) { continue }
         if c.at(k.0) is .Some(v) { push_line(mut out, "${name_of(k.0)} = $v") }
     }
 }
@@ -356,7 +367,7 @@ pub fn patch_config(text: str, c: Config) -> str {
     }
     push_missing(mut out, c, section, seen)
     for name in sections() {
-        if found.contains(name) { continue }
+        if found.contains(name) || !KEYS.any({ k => section_of(k.0) == name && worth_adding(c, k.0) }) { continue }
         if !out.is_empty() { push_line(mut out, "") }
         push_line(mut out, "[$name]")
         push_missing(mut out, c, name, [])

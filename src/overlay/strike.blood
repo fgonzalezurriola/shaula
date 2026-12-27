@@ -3,8 +3,10 @@ namespace shaula.overlay
 /// The attack after a capture. A region gets a needle of light from a magic
 /// circle beside it. A whole screen is hit head-on: a sight closes on the middle
 /// around a glint that grows, and the hit is one quick flash over everything.
-/// `scripts/make-sounds.py` has the same times, in milliseconds.
-const NEEDLE: Port = Port { x: 0.0, y: 0.0, r: 0.0, to_x: 0.0, to_y: 0.0, at: 110.0, land: 155.0, fade: 460.0 }
+/// `scripts/make-sounds.py` has the same times, in milliseconds. The needle is in
+/// the air long enough to be seen on slow screens. Its light is nearly gone 100 ms
+/// after the hit, which is when Preview opens under this window.
+const NEEDLE: Port = Port { x: 0.0, y: 0.0, r: 0.0, to_x: 0.0, to_y: 0.0, at: 110.0, land: 190.0, fade: 150.0 }
 const BURST: Port = Port { x: 0.0, y: 0.0, r: 0.0, to_x: 0.0, to_y: 0.0, at: 220.0, land: 220.0, fade: 300.0 }
 
 /// Where the shot comes from, the size of its magic circle, the point it aims
@@ -12,55 +14,80 @@ const BURST: Port = Port { x: 0.0, y: 0.0, r: 0.0, to_x: 0.0, to_y: 0.0, at: 220
 @derive(Copy)
 struct Port { x: f64, y: f64, r: f64, to_x: f64, to_y: f64, at: f64, land: f64, fade: f64 }
 
-/// The captured area on its screen, and the shot it gets.
-struct Strike { x: f64, y: f64, w: f64, h: f64, big: bool, shot: Port, art: Art }
-
-/// What is too slow to draw again for every frame: the magic circle and a round
-/// light. The frames only turn, stretch and fade them. They last as long as the
-/// process does.
+/// The captured area on its screen, and the shot it gets. `head_on` has no
+/// circle beside it: the shot comes straight at the viewer.
 @derive(Copy)
-struct Art { circle: ui.Image, light: ui.Image }
+struct Strike { x: f64, y: f64, w: f64, h: f64, head_on: bool, shot: Port, art: Art }
 
-/// How far the circle reaches with the stars around it, in radii, and the
-/// radius of the light.
+/// A square picture, `half` from its middle to a side, and room for a fainter copy.
+@derive(Copy)
+struct Stamp { full: ui.Image, faint: ui.Image, half: f64 }
+
+/// What is too slow to draw again for every frame: the magic circle, a round
+/// light, and a shade that is darker far from its middle. The frames only turn,
+/// stretch and fade them. They last as long as the process does.
+@derive(Copy)
+struct Art { circle: Stamp, light: Stamp, shade: Stamp }
+
+/// How far the circle reaches with the stars around it, in radii.
 const REACH: f64 = 1.5
-const LIGHT: f64 = 64.0
 
-/// `scale` is how many pixels of the screen there are in one of the drawing.
-priv fn draw_art(r: f64, scale: i32) -> Art needs { ui.Gtk } {
-    let half = r * REACH
+/// Draws a stamp around the origin. `scale` is how many pixels of the screen
+/// there are in one of the drawing.
+@inline priv fn draw_stamp(half: f64, scale: i32, f: ui.Pen -> ()) -> Stamp needs { ui.Gtk } {
     let side = std.f64.ceil(half * 2.0).to_i32() * scale
-    let round = ui.Gtk.image(0, side, side)
-    ui.Gtk.image_scale(round, scale.to_f64(), scale.to_f64())
-    let p = ui.Gtk.pen(round)
+    let s = Stamp { full: ui.Gtk.image(0, side, side), faint: ui.Gtk.image(0, side, side), half }
+    for i in [s.full, s.faint] { ui.Gtk.image_scale(i, scale.to_f64(), scale.to_f64()) }
+    let p = ui.Gtk.pen(s.full)
     ui.Gtk.translate(p, half, half)
-    circle(p, r)
+    f(p)
     ui.Gtk.pen_free(p)
-    let light = ui.Gtk.image(0, 128, 128)
-    let q = ui.Gtk.pen(light)
-    let fade = ui.Gtk.radial(LIGHT, LIGHT, 0.0, LIGHT, LIGHT, LIGHT)
-    ui.Gtk.stop(fade, 0.0, 1.0, 0.98, 1.0, 1.0)
-    ui.Gtk.stop(fade, 0.18, 0.93, 0.87, 1.0, 0.72)
-    ui.Gtk.stop(fade, 0.45, 0.68, 0.56, 0.96, 0.32)
-    ui.Gtk.stop(fade, 1.0, 0.49, 0.36, 0.86, 0.0)
-    ui.Gtk.source(q, fade)
-    ui.Gtk.paint(q)
-    ui.Gtk.pattern_free(fade)
-    ui.Gtk.pen_free(q)
-    Art { circle: round, light }
+    s
 }
 
-/// Paints a square picture around the origin, `half` big before it is stretched.
-priv fn stamp(p: ui.Pen, i: ui.Image, half: f64, stretch: f64, a: f64) needs { ui.Gtk } {
-    if a <= 0.0 || stretch <= 0.0 { return }
-    p.apart() {
-        ui.Gtk.scale(p, stretch, stretch)
-        ui.Gtk.source_image(p, i, -half, -half)
-        ui.Gtk.paint_alpha(p, a)
+priv fn draw_art(r: f64, scale: i32) -> Art needs { ui.Gtk } {
+    Art {
+        circle: draw_stamp(r * REACH, scale) { p => circle(p, r) }
+        light: draw_stamp(64.0, 1) { p =>
+            blend(p, 64.0, [(0.0, 1.0, 0.98, 1.0, 1.0), (0.18, 0.93, 0.87, 1.0, 0.72), (0.45, 0.68, 0.56, 0.96, 0.32), (1.0, 0.49, 0.36, 0.86, 0.0)])
+        }
+        shade: draw_stamp(64.0, 1) { p => blend(p, 64.0, [(0.0, 0.03, 0.02, 0.10, 0.28), (0.45, 0.03, 0.02, 0.10, 0.40), (1.0, 0.02, 0.01, 0.07, 0.70)]) }
     }
 }
 
-priv fn Art.haze(art: Art, p: ui.Pen, r: f64, a: f64) needs { ui.Gtk } { stamp(p, art.light, LIGHT, r / LIGHT, a) }
+/// Fills everything with a round blend of colours: how far from the middle each
+/// is, then its red, green, blue and alpha.
+priv fn blend(p: ui.Pen, r: f64, stops: Vec<(f64, f64, f64, f64, f64)>) needs { ui.Gtk } {
+    let b = ui.Gtk.radial(0.0, 0.0, 0.0, 0.0, 0.0, r)
+    for (at, red, green, blue, a) in stops { ui.Gtk.stop(b, at, red, green, blue, a) }
+    ui.Gtk.source(p, b)
+    ui.Gtk.paint(p)
+    ui.Gtk.pattern_free(b)
+}
+
+/// Paints a stamp around the origin. Cairo is twice as slow at stretching and
+/// fading a picture at once as at each on its own, so a faint one is faded first.
+priv fn Stamp.press(s: Stamp, p: ui.Pen, across: f64, down: f64, a: f64) needs { ui.Gtk } {
+    if a <= 0.0 || across <= 0.0 || down <= 0.0 { return }
+    let i = s.full
+    if a < 0.995 {
+        i = s.faint
+        let q = ui.Gtk.pen(i)
+        ui.Gtk.operator(q, 0)
+        ui.Gtk.paint(q)
+        ui.Gtk.operator(q, 2)
+        ui.Gtk.source_image(q, s.full, 0.0, 0.0)
+        ui.Gtk.paint_alpha(q, a)
+        ui.Gtk.pen_free(q)
+    }
+    p.apart() {
+        ui.Gtk.scale(p, across, down)
+        ui.Gtk.source_image(p, i, -s.half, -s.half)
+        ui.Gtk.paint(p)
+    }
+}
+
+priv fn Art.haze(art: Art, p: ui.Pen, r: f64, a: f64) needs { ui.Gtk } { art.light.press(p, r / art.light.half, r / art.light.half, a) }
 
 /// 0 before `from`, 1 after `to`, and straight between them.
 priv fn along(from: f64, to: f64, x: f64) -> f64 { std.f64.clamp((x - from) / (to - from), 0.0, 1.0) }
@@ -68,30 +95,45 @@ priv fn along(from: f64, to: f64, x: f64) -> f64 { std.f64.clamp((x - from) / (t
 /// Fast at first and slow at the end.
 priv fn settle(x: f64) -> f64 { 1.0 - (1.0 - x) * (1.0 - x) * (1.0 - x) }
 
-/// One shot at a region, from the side of the screen with more room.
+/// The shot at a region, from the side with more room, or from above or below
+/// it when the sides have none. A region that leaves no room for the circle is
+/// hit like a whole screen, inside its frame.
 fn snipe(r: Region, b: Spot, scale: i32) -> Strike needs { ui.Gtk } {
     let (x, y, w, h) = (r.x.to_f64(), r.y.to_f64(), r.w.to_f64(), r.h.to_f64())
     let (bw, bh) = (b.x.to_f64(), b.y.to_f64())
     let o = NEEDLE
     o.to_x = x + w / 2.0
     o.to_y = y + h / 2.0
-    let side = if o.to_x < bw / 2.0 { 1.0 } else { -1.0 }
     o.r = std.f64.max(48.0, std.f64.min(bw, bh) * 0.125)
     let edge = o.r + 12.0
+    let near = o.r * 0.9
     let far = std.f64.max(o.r * 3.4, bw * 0.27)
-    o.x = std.f64.min(std.f64.max(o.to_x + side * far, edge), bw - edge)
-    o.y = std.f64.min(std.f64.max(o.to_y - far * 0.55, edge), std.f64.max(edge, bh - edge))
-    Strike { x, y, w, h, big: false, shot: o, art: draw_art(o.r, scale) }
+    let right = bw - x - w >= x
+    let below = bh - y - h >= y
+    if std.f64.max(bw - x - w, x) >= near + edge {
+        o.x = if right { std.f64.max(o.to_x + far, x + w + near) } else { std.f64.min(o.to_x - far, x - near) }
+        o.y = o.to_y - far * 0.55
+    } else if std.f64.max(bh - y - h, y) >= near + edge {
+        o.x = if right { o.to_x + far } else { o.to_x - far }
+        o.y = if below { std.f64.max(o.to_y + far * 0.55, y + h + near) } else { std.f64.min(o.to_y - far * 0.55, y - near) }
+    } else {
+        o.at = o.land
+        return head_on(x, y, w, h, o, scale)
+    }
+    o.x = std.f64.max(edge, std.f64.min(o.x, bw - edge))
+    o.y = std.f64.max(edge, std.f64.min(o.y, bh - edge))
+    Strike { x, y, w, h, head_on: false, shot: o, art: draw_art(o.r, scale) }
 }
 
-/// A shot at the whole screen, straight from the front.
-fn burst(b: Spot, scale: i32) -> Strike needs { ui.Gtk } {
-    let (w, h) = (b.x.to_f64(), b.y.to_f64())
-    let o = BURST
-    o.to_x = w / 2.0
-    o.to_y = h / 2.0
+/// A shot at a whole screen.
+fn burst(b: Spot, scale: i32) -> Strike needs { ui.Gtk } { head_on(0.0, 0.0, b.x.to_f64(), b.y.to_f64(), BURST, scale) }
+
+priv fn head_on(x: f64, y: f64, w: f64, h: f64, times: Port, scale: i32) -> Strike needs { ui.Gtk } {
+    let o = times
+    o.to_x = x + w / 2.0
+    o.to_y = y + h / 2.0
     o.r = std.f64.min(w, h) * 0.27
-    Strike { x: 0.0, y: 0.0, w, h, big: true, shot: o, art: draw_art(o.r, scale) }
+    Strike { x, y, w, h, head_on: true, shot: o, art: draw_art(o.r, scale) }
 }
 
 /// Strokes the path three times: a violet haze that holds on white pages, a
@@ -183,7 +225,7 @@ priv fn circle(p: ui.Pen, r: f64) needs { ui.Gtk } {
 /// The circle beside a region, seen from the side so that it faces its target.
 priv fn gate(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
     let open = settle(along(0.0, o.at - 15.0, t))
-    let gone = along(o.at + 130.0, o.at + 430.0, t)
+    let gone = along(o.land, o.land + o.fade - 20.0, t)
     let a = open * (1.0 - gone)
     if a <= 0.0 { return }
     let kick = 1.0 + 0.10 * along(o.at, o.at + 25.0, t) * (1.0 - along(o.at + 25.0, o.at + 200.0, t))
@@ -194,23 +236,22 @@ priv fn gate(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
         ui.Gtk.scale(p, 0.50, 1.0)
         art.haze(p, o.r * big * 1.6, 0.50 * a)
         ui.Gtk.rotate(p, (t - o.at) * 0.0021)
-        stamp(p, art.circle, o.r * REACH, big, a)
+        art.circle.press(p, big, big, a)
         art.haze(p, o.r * big * 0.5, 0.75 * a)
     }
 }
 
-/// The sight on the middle of the screen: the circle turns until it locks while
-/// two rings close on the target, and it fades in the light of the hit.
+/// The sight on the middle: the circle turns until it locks while two rings close
+/// on the target. The light of the hit covers it, and it is gone before that fades.
 priv fn sight(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
     let open = settle(along(0.0, o.at * 0.8, t))
-    let gone = along(o.at, o.at + 170.0, t)
-    let a = open * (1.0 - gone)
+    let a = open * (1.0 - along(o.at, o.at + 45.0, t))
     if a <= 0.0 { return }
     p.apart() {
         ui.Gtk.translate(p, o.to_x, o.to_y)
         p.apart() {
             ui.Gtk.rotate(p, std.f64.min(0.0, t - o.at) * 0.0022)
-            stamp(p, art.circle, o.r * REACH, 1.28 - 0.28 * open, a)
+            art.circle.press(p, 1.28 - 0.28 * open, 1.28 - 0.28 * open, a)
         }
         for lag in [0.0f64, 40.0] {
             let shut = settle(along(lag, o.at * 0.85 + lag, t))
@@ -220,15 +261,19 @@ priv fn sight(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
     }
 }
 
-/// The shot coming at the viewer, a glint that grows until it hits.
+/// The shot coming at the viewer: a glint that grows until it hits, and then
+/// keeps growing into the light of the hit.
 priv fn glint(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
     let near = along(20.0, o.at, t)
-    if near <= 0.0 || t >= o.at { return }
+    let past = along(o.at, o.at + 60.0, t)
+    let a = near * (1.0 - past)
+    if a <= 0.0 { return }
+    let size = near * near * (1.0 + 0.7 * past)
     p.apart() {
         ui.Gtk.translate(p, o.to_x, o.to_y)
-        art.haze(p, o.r * (0.15 + 0.75 * near * near), near)
-        flare(p, o.r * (0.3 + 1.9 * near * near), 2.0 + 5.0 * near, near)
-        flare(p, 2.0 + 3.0 * near, o.r * (0.2 + 0.8 * near * near), near)
+        art.haze(p, o.r * (0.15 + 0.75 * size), a)
+        flare(p, o.r * (0.3 + 1.2 * size), 2.0 + 5.0 * near, a)
+        flare(p, 2.0 + 3.0 * near, o.r * (0.2 + 0.8 * size), a)
     }
 }
 
@@ -237,32 +282,49 @@ priv fn needle(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
     let (dx, dy) = (o.to_x - o.x, o.to_y - o.y)
     let long = std.f64.max(1.0, std.f64.hypot(dx, dy))
     let since = t - o.at
+    let fly = o.land - o.at
+    let gone = fly + o.fade
     p.apart() {
         ui.Gtk.translate(p, o.x, o.y)
         ui.Gtk.rotate(p, std.f64.atan2(dy, dx))
-        if since < 0.0 {
-            let tie = settle(along(-o.at, -35.0, since))
-            p.line(0.0, 0.0, long * tie, 0.0)
-            glow(p, 0.8, 0.55 * tie)
-        } else if since < 260.0 {
-            let head = long * along(0.0, o.land - o.at, since)
-            let tail = long * settle(along(70.0, 260.0, since)) * 0.96
-            let left = 1.0 - along(o.land - o.at, 260.0, since)
+        // The mana stays ahead of the needle until it gets there.
+        let from = long * along(0.0, fly, since)
+        let to = long * settle(along(-o.at, -35.0, since))
+        if from < to {
+            p.line(from, 0.0, to, 0.0)
+            thread(p, 1.5)
+        }
+        if since >= 0.0 && since < gone {
+            let tail = long * settle(along(fly * 0.9, gone, since)) * 0.96
+            let left = 1.0 - along(fly, gone, since)
             let width = o.r * 0.20 * left * left + 0.4
             // The light around it: a round haze, pulled along the needle.
             p.apart() {
-                ui.Gtk.translate(p, tail + (head - tail) * 0.60, 0.0)
-                ui.Gtk.scale(p, std.f64.max(1.0, (head - tail) * 0.62), width * 4.6)
+                ui.Gtk.translate(p, tail + (from - tail) * 0.60, 0.0)
+                ui.Gtk.scale(p, std.f64.max(1.0, (from - tail) * 0.62), width * 4.6)
                 art.haze(p, 1.0, 0.9 * left)
             }
-            blade(p, tail, head, width * 1.25)
+            blade(p, tail, from, width * 1.25)
             p.rgba(0.80, 0.78, 1.0, 0.75 * left)
             p.fill()
-            blade(p, tail, head, width * 0.62)
+            blade(p, tail, from, width * 0.62)
             p.rgba(1.0, 1.0, 1.0, 0.98)
             p.fill()
         }
     }
+}
+
+/// A thin line that shows on any page: its violet holds on white ones and its
+/// core on dark ones.
+priv fn thread(p: ui.Pen, width: f64) needs { ui.Gtk } {
+    p.rgba(0.50, 0.16, 0.86, 0.28)
+    ui.Gtk.line_width(p, width * 5.0)
+    ui.Gtk.stroke_keep(p)
+    p.rgba(0.62, 0.22, 0.92, 0.85)
+    ui.Gtk.line_width(p, width * 2.0)
+    ui.Gtk.stroke_keep(p)
+    p.rgba(1.0, 0.93, 1.0, 1.0)
+    p.stroke(width * 0.8)
 }
 
 /// A needle lying on the x axis, thickest near its point.
@@ -289,26 +351,34 @@ priv fn flare(p: ui.Pen, across: f64, up: f64, a: f64) needs { ui.Gtk } {
     }
 }
 
-/// The captured area lights up once, with the hit. A whole screen darkens a
-/// little before it, or the flash would not show on white pages. Never more than
-/// one flash: fast ones can cause seizures.
-priv fn flash(p: ui.Pen, s: Strike, t: f64) needs { ui.Gtk } {
-    let since = t - s.shot.land
-    let dark = if s.big { 0.45 * along(40.0, s.shot.at, t) * (1.0 - along(0.0, 60.0, since)) } else { 0.0 }
-    let lit = if since < 0.0 { 0.0 } else { 1.0 - along(if s.big { 35.0 } else { 0.0 }, if s.big { s.shot.fade } else { 260.0 }, since) }
-    let white = (if s.big { 0.96 } else { 0.62 }) * lit * lit
-    // Both in one fill: the light over the dark.
-    let a = white + dark * (1.0 - white)
-    if a <= 0.0 { return }
-    let k = white / a
-    p.rect(s.x, s.y, s.w, s.h)
-    p.rgba(0.03 + 0.92 * k, 0.05 + 0.86 * k, 0.26 + 0.74 * k, a)
-    p.fill()
+/// What was hit lights up once, white over everything else drawn. Head-on the
+/// light begins a frame early, so that the glint opens into it, and holds for a
+/// moment. Never more than one flash: fast ones can cause seizures.
+priv fn flash(d: ui.Obj, s: Strike, since: f64) needs { ui.Gtk } {
+    let a = if !s.head_on {
+        let left = 1.0 - along(0.0, 130.0, since)
+        if since < 0.0 { 0.0 } else { 0.62 * left * left }
+    } else if since < 0.0 { 0.35 * along(-18.0, 0.0, since) } else {
+        let left = 1.0 - along(35.0, s.shot.fade, since)
+        0.82 * left * left
+    }
+    d.tint(s.x, s.y, s.w, s.h, 1.0, 0.99, 1.0, a)
+}
+
+/// Darkens the edges more than the middle before a head-on hit, which would not
+/// show on white pages without it. It lifts with the hit, or the light would be grey.
+priv fn shade(p: ui.Pen, s: Strike, t: f64) needs { ui.Gtk } {
+    let a = along(20.0, s.shot.at * 0.8, t) * (1.0 - along(s.shot.at - 18.0, s.shot.at + 8.0, t))
+    p.apart() {
+        ui.Gtk.translate(p, s.x + s.w / 2.0, s.y + s.h / 2.0)
+        s.art.shade.press(p, s.w / 2.0 / s.art.shade.half, s.h / 2.0 / s.art.shade.half, a)
+    }
 }
 
 /// The glow on the frame of a region, in four strips that leave its middle alone.
 priv fn frame(d: ui.Obj, s: Strike, since: f64) needs { ui.Gtk } {
-    let edge = 1.0 - along(80.0, 460.0, since)
+    let left = 1.0 - along(0.0, s.shot.fade - 10.0, since)
+    let edge = left * left
     if since < 0.0 || edge <= 0.0 { return }
     let m = 8.0
     for (x, y, w, h) in [
@@ -325,96 +395,120 @@ priv fn frame(d: ui.Obj, s: Strike, since: f64) needs { ui.Gtk } {
     }
 }
 
-/// A square piece of the drawing around a point.
-@inline priv fn around(d: ui.Obj, x: f64, y: f64, m: f64, f: ui.Pen -> ()) needs { ui.Gtk } {
-    d.part(x - m, y - m, 2.0 * m, 2.0 * m) { p => f(p) }
-}
-
 fn Strike.paint(s: Strike, d: ui.Obj, t: f64) needs { ui.Gtk } {
     let o = s.shot
-    if s.big {
+    let since = t - o.land
+    if s.head_on {
         // One piece: each costs as much as its area, and here they all overlap.
-        d.part(0.0, 0.0, s.w, s.h) { p =>
-            flash(p, s, t)
-            sight(p, o, s.art, t)
-            glint(p, o, s.art, t)
+        if t < o.at + 60.0 {
+            d.part(s.x, s.y, s.w, s.h) { p =>
+                shade(p, s, t)
+                sight(p, o, s.art, t)
+                glint(p, o, s.art, t)
+            }
         }
+        flash(d, s, since)
         return
     }
-    let since = t - o.land
-    if since >= 0.0 && since < 260.0 { d.part(s.x, s.y, s.w, s.h) { p => flash(p, s, t) } }
+    flash(d, s, since)
     frame(d, s, since)
-    if t < o.at + 260.0 {
-        let m = o.r
-        let (x, y) = (std.f64.min(o.x, o.to_x) - m, std.f64.min(o.y, o.to_y) - m)
-        d.part(x, y, (o.x - o.to_x).abs() + 2.0 * m, (o.y - o.to_y).abs() + 2.0 * m) { p => needle(p, o, s.art, t) }
-    }
-    if t < o.at + 430.0 { around(d, o.x, o.y, o.r * 1.9) { p => gate(p, o, s.art, t) } }
+    let m = o.r
+    let (x, y) = (std.f64.min(o.x, o.to_x) - m, std.f64.min(o.y, o.to_y) - m)
+    d.part(x, y, (o.x - o.to_x).abs() + 2.0 * m, (o.y - o.to_y).abs() + 2.0 * m) { p => needle(p, o, s.art, t) }
+    let wide = o.r * 1.9
+    d.part(o.x - wide, o.y - wide, 2.0 * wide, 2.0 * wide) { p => gate(p, o, s.art, t) }
 }
 
-enum Beat { Frame, Late }
+enum Beat { Frame(u64), Late }
 
-/// `shaula-overlay --strike AREA|screen [OUTPUT]` plays the effect over the
-/// desktop and exits 0. AREA is `X,Y WxH` in the global layout. Nothing waits
-/// for this process: it takes no input, and says nothing when it cannot run.
+/// The effect on one screen.
+@derive(Copy)
+struct Stage { window: ui.Obj, canvas: ui.Obj, at: Spot, size: Spot, scale: i32 }
+
+/// `shaula-overlay --strike WHAT [--volume N] [--no-picture]` plays the effect
+/// over the desktop and exits 0. WHAT is `X,Y WxH` in the global layout, the name
+/// of an output, or `all`; the volume goes from 0, silent and the default, to 100.
+/// Nothing waits for this process: it takes no input, and says nothing when it
+/// cannot run.
 fn strike(args: Vec<str>) -> u8 needs { shaula.Sys, ui.Gtk, Layer, std.Unsafe } {
     let .Some(playing) = shaula.claim_effect() else { return 0 }
-    play(args)
+    let what = args[1].clone()
+    let area = numbers((what.replace(" ", ",")).replace("x", ","), ",")
+    let volume: u32 = 0
+    for i in 2..args.len() { if args[i] == "--volume" && i + 1 < args.len() { volume = shaula.size32(args[i + 1]) ?? 0 } }
+    // Before anything else. A player needs about 50 ms until it sounds, and GTK
+    // about 60 ms until it shows a frame: started together, they agree.
+    let sound = shaula.start_sound(if area.len() == 4 { "snipe.ogg" } else { "burst.ogg" }, std.num.min(volume, 100))
+    if sound is .Some(child) { let _ = shaula.sign_effect(playing, child.pid()) }
+    if !args.contains("--no-picture") { play(what, area) }
+    // The lock lasts as long as the sound, so the next capture can end it.
+    if move sound is .Some(child) { let _ = try std.sys.IoChild.wait(move child) }
     std.sys.close_quiet(move playing)
     0
 }
 
-priv fn play(args: Vec<str>) needs { shaula.Sys, ui.Gtk, Layer, std.Unsafe } {
-    let area = numbers((args[1].replace(" ", ",")).replace("x", ","), ",")
+priv fn play(what: str, area: Vec<i32>) needs { shaula.Sys, ui.Gtk, Layer, std.Unsafe } {
     let .Some(desk) = ui.open_desk<Beat>() else { return }
     // GTK's own switch for people who asked for less motion.
     if !Layer.supported() || ui.Gtk.settings().number("gtk-enable-animations") == 0 { return }
-    let place = stage(area, if args.len() > 2 { args[2].clone() } else { "" })
-    let w = ui.Gtk.window().class("shaula-overlay-window")
     ui.style(".shaula-overlay-window { background: transparent; }")
-    ui.Gtk.window_decorated(w, false)
-    cover(w, "shaula-effect", if place is .Some((m, _)) { .Some(m) } else { .None }, 0)
-    let canvas = ui.Gtk.picture().wide()
-    ui.Gtk.vexpand(canvas, true)
-    ui.Gtk.picture_fit(canvas, 0)
-    ui.Gtk.window_child(w, canvas)
-    desk.ticks(canvas, .Frame)
+    let stages: Vec<Stage> = []
+    for (m, c) in aimed_at(what, area) {
+        let w = ui.Gtk.window().class("shaula-overlay-window")
+        ui.Gtk.window_decorated(w, false)
+        cover(w, "shaula-effect", .Some(m), 0)
+        let canvas = ui.Gtk.picture().wide()
+        ui.Gtk.vexpand(canvas, true)
+        ui.Gtk.picture_fit(canvas, 0)
+        ui.Gtk.window_child(w, canvas)
+        desk.ticks(canvas, .Frame(stages.len()))
+        ui.Gtk.window_present(w)
+        w.pass_through()
+        stages.push(Stage { window: w, canvas, at: Spot { x: c.x, y: c.y }, size: Spot { x: c.w, y: c.h }, scale: ui.Gtk.monitor_ratio(m) })
+    }
+    if stages.is_empty() { return }
+    // The compositor places the windows while the pictures are drawn. Equal
+    // screens share them.
+    ui.Gtk.display_flush(ui.Gtk.display())
+    let strikes: Vec<Strike> = []
+    for s in stages {
+        let last = stages[if strikes.is_empty() { 0 } else { strikes.len() - 1 }]
+        strikes.push(if area.len() == 4 { snipe(Region { x: area[0] - s.at.x, y: area[1] - s.at.y, w: area[2], h: area[3] }, s.size, s.scale) }
+            else if !strikes.is_empty() && last.size == s.size && last.scale == s.scale { strikes[strikes.len() - 1] }
+            else { burst(s.size, s.scale) })
+    }
     // A screen that is off gives no frames.
     desk.after(3000, .Late)
-    ui.Gtk.window_present(w)
-    w.pass_through()
 
+    // One clock for all the screens.
     let start: i64 = 0
-    let plan: Option<Strike> = .None
+    let shot = strikes[0].shot
     loop {
         let (beat, _) = desk.next()
-        if beat is .Late { break }
-        let size = Spot { x: ui.Gtk.width(canvas), y: ui.Gtk.height(canvas) }
-        if size.x <= 0 || size.y <= 0 { continue }
-        if plan is .None {
-            let scale = ui.Gtk.pixel_ratio(canvas)
-            plan = .Some(match place {
-                .Some((_, c)) if area.len() == 4 => snipe(Region { x: area[0] - c.x, y: area[1] - c.y, w: area[2], h: area[3] }, size, scale)
-                _ => burst(size, scale)
-            })
-        }
-        let .Some(s) = plan else { continue }
-        if start == 0 { start = ui.Gtk.now_us() }
+        let .Frame(i) = beat else { break }
+        let s = stages[i]
+        // What is drawn now shows with the next frame.
+        if start == 0 { start = ui.Gtk.now_us() - 16_000 }
         let t = (ui.Gtk.now_us() - start).to_f64() / 1000.0
-        if t > s.shot.land + s.shot.fade { break }
+        if t > shot.land + shot.fade { break }
         let d = ui.Gtk.snapshot()
-        s.paint(d, t)
-        d.shown_in(canvas, size.x, size.y)
+        strikes[i].paint(d, t)
+        d.shown_in(s.canvas, s.size.x, s.size.y)
     }
+    // The sound may go on, and nothing reads events any more.
+    for s in stages { ui.Gtk.window_destroy(s.window) }
+    ui.Gtk.display_flush(ui.Gtk.display())
 }
 
-/// The screen to play on: the one named, or the one with the middle of the area.
-priv fn stage(area: Vec<i32>, output: str) -> Option<(ui.Obj, ui.Cells)> needs { ui.Gtk } {
+/// The screens to play on: the one with the middle of the area, the one named,
+/// or every one, also when the name is unknown.
+priv fn aimed_at(what: str, area: Vec<i32>) -> Vec<(ui.Obj, ui.Cells)> needs { ui.Gtk } {
+    let all: Vec<(ui.Obj, ui.Cells)> = []
     for (m, name, c) in ui.screens() {
-        if !output.is_empty() && name == output { return .Some((m, c)) }
-        if area.len() != 4 { continue }
-        let (x, y) = (area[0] + area[2] / 2, area[1] + area[3] / 2)
-        if x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h { return .Some((m, c)) }
+        if area.len() == 4 {
+            let (x, y) = (area[0] + area[2] / 2, area[1] + area[3] / 2)
+            if x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h { return [(m, c)] }
+        } else if name == what { return [(m, c)] } else { all.push((m, c)) }
     }
-    .None
+    all
 }

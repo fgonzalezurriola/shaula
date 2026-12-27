@@ -255,7 +255,7 @@ Shaula v1 uses direct CLI orchestration with bounded helpers and strict hot-path
 - **Overlay helper**: Handles selection UI/input only and exits after producing deterministic selection output.
 - **Capture helper/backend process**: Performs compositor or portal capture work and returns normalized capture metadata.
 - **Preview/settings helpers**: Native GTK processes launched only when requested; they own their UI lifecycle and exit independently.
-- **Capture effect**: `shaula-overlay --strike` and a sound player start after the pixels are taken and end on their own in about a second. The CLI never waits for them, and their failures are silent.
+- **Capture effect**: `shaula-overlay --strike` starts after the pixels are taken, starts the sound player, and ends on its own when both the picture and the sound are over. The CLI never waits for it, and its failures are silent.
 - **Clipboard**: `wl-copy` takes one PNG or text, claims the Wayland selection, outlives the caller, and ends when something else is copied.
 - **Runtime selection state**: Stores the last confirmed native area geometry independently from history so `previous-area` stays on the short capture path.
 
@@ -391,8 +391,10 @@ GTK.
   in the same process with `picture.blood`; and checks that a whole PNG came out.
 - `effect.blood` starts the capture effect. A frozen capture already has its
   pixels, so the effect starts before the crop; a live one starts it after the
-  image is taken. `src/core/effect.blood` ends an effect that is still on screen
-  before the next capture reads the desktop, so it never shows in an image.
+  image is taken. `src/core/effect.blood` starts the one process that owns the
+  picture and the sound player, for captures and for Settings, and ends an effect
+  that is still playing before the next capture reads the desktop, so it never
+  shows in an image. `effect.lock` holds both process ids while it plays.
 - `store.blood` also owns the previous area, the history, the recent-captures
   cache, and the names of saved files.
 - `overlay.blood` is both ends of the line `shaula-overlay` prints and of the
@@ -429,8 +431,9 @@ GTK.
 - `overlay/region.blood` decides what each pointer event does to the region and
   knows nothing of GTK; `overlay/main.blood` is the window and
   `overlay/paint.blood` draws it. `overlay/strike.blood` is the capture effect:
-  it takes no input, draws in small pieces so GTK repaints little, and flashes
-  once per capture, because fast flashes can cause seizures.
+  it takes no input, puts a window on every screen that was captured, draws in
+  small pieces so GTK repaints little, and flashes once per capture, because fast
+  flashes can cause seizures.
 - `preview/page.blood` is the document, its undo history, and what is chosen.
   `marks.blood`, `geometry.blood`, `grips.blood`, and `pixels.blood` are pure;
   `pointer.blood`, `text.blood`, and `commands.blood` turn input into edits;

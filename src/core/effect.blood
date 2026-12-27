@@ -1,27 +1,86 @@
 namespace shaula
 
-/// Marks the capture effect as on screen until the descriptor closes, with the
+/// What the capture effect hits. `Everything` is one hit on every screen at once.
+pub enum Target { Region(Area), Screen(str), Everything }
+
+/// Plays what `c` wants of the capture effect. Nobody waits for it, and a
+/// failure is only a capture without it. One process owns the picture and the
+/// sound, so ending that process is enough to end both.
+pub fn start_effect(at: Target, c: Config) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let volume = if c.effect_sound { c.effect_volume } else { 0 }
+    if !c.effect_visual && volume == 0 { return }
+    let what = match at {
+        .Region(a) => a.text()
+        .Screen(name) => name.clone()
+        .Everything => "all"
+    }
+    let argv: Vec<str> = [helper("SHAULA_OVERLAY_HELPER_BIN", "shaula-overlay"), "--strike", what, "--volume", "$volume"]
+    if !c.effect_visual { argv.push("--no-picture") }
+    let _ = launch(argv, [])
+}
+
+/// Marks the capture effect as playing until the descriptor closes, with the
 /// process id inside. `.None` when another one is still playing.
 pub fn claim_effect() -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Fs } {
     let path = runtime_path("effect.lock")
     if (try make_dirs(parent(path), 0o700)) is .Err(_) { return .None }
     let .Ok(fd) = (try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 0o600)) else { return .None }
     let held = (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) is .Ok(_)
-    // Padded, so a shorter id never leaves digits of the last one behind.
-    if held && (try std.sys.Fs.write_at(fd, 0, "${std.os.current_pid()}          ")) is .Ok(_) { return .Some(move fd) }
+    if held && sign_effect(fd, 0) { return .Some(move fd) }
     std.sys.close_quiet(move fd)
     .None
 }
 
-/// Ends an effect that is still playing, so it never shows in the next picture.
-/// The lock proves that the id in the file is the effect's and not a reused one.
+/// Writes the ids of this process and of its sound player, 0 without one.
+/// Padded, so shorter ids never leave digits of the last ones behind.
+pub fn sign_effect(fd: std.os.Fd, player: u32) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.write_at(fd, 0, "${std.os.current_pid()} $player                    ")) is .Ok(_)
+}
+
+/// Ends an effect that is still playing, so it never shows in the next picture
+/// nor sounds over the next one. The lock proves that the ids in the file are
+/// the effect's and not reused ones: its process waits for its player.
 pub fn stop_effect() needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let .Ok(fd) = (try std.sys.Fs.open(runtime_path("effect.lock"), .ReadWriteNoFollow)) else { return }
+    let path = runtime_path("effect.lock")
+    let .Ok(fd) = (try std.sys.Fs.open(path, .ReadWriteNoFollow)) else { return }
     if (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)) is .Err(e) && e.kind is .WouldBlock {
-        let text = std.sys.Fs.read_text(runtime_path("effect.lock")) ?? ""
-        if size32(text.trim()) is .Some(pid) && (try std.sys.Process.kill(pid.to_u64(), 15)) is .Ok(_) {
+        if end_process(path, 0) {
             let _ = try std.sys.Fs.lock(fd, .Exclusive)
+            // Read again: the player may have started after the first look.
+            let _ = end_process(path, 1)
         }
     }
     std.sys.close_quiet(move fd)
+}
+
+priv fn end_process(path: str, place: u64) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let ids = (std.sys.Fs.read_text(path) ?? "").trim().split(" ")
+    if place >= ids.len() { return false }
+    let pid = size32(ids[place]) ?? 0
+    pid != 0 && (try std.sys.Process.kill(pid.to_u64(), 15)) is .Ok(_)
+}
+
+/// Starts the sound `name` with PipeWire's or PulseAudio's player, which both
+/// read Ogg. `.None` without either: the effect is just silent. A file of the
+/// same name in `sounds/`, next to the configuration, takes the place of the one
+/// that comes with Shaula. `volume` goes from 0 to 100 and follows the ear, as
+/// desktop volume controls do.
+pub fn start_sound(name: str, volume: u32) -> Option<std.sys.IoChild> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if volume == 0 { return .None }
+    let mine = std.path.join(parent(config_path() ?? ""), "sounds/$name")
+    let own = std.path.join(parent(self_path() ?? ""), "../share/shaula/sounds")
+    let file = if is_file(mine) { mine } else {
+        std.path.join(if is_dir(own) { own } else { absolute("data/sounds") }, name)
+    }
+    if !is_file(file) { return .None }
+    // By default both players buffer enough to sound 30 ms late or more.
+    let argv: Vec<str> = if find_tool("pw-play", []) is .Some(player) {
+        let part = volume.to_f64() / 100.0
+        [player.clone(), "--latency", "20ms", "--volume", "${part * part * part}", file]
+    } else {
+        // PulseAudio's own scale is already the cube of this number.
+        [find_tool("paplay", []) ?? { return .None }, "--latency-msec=20", "--volume=${volume * 65536 / 100}", file]
+    }
+    // Their numbers follow the locale, and many write 0.5 as 0,5.
+    launch_child(argv, [("LC_ALL", "C")])
 }

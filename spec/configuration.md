@@ -60,6 +60,7 @@ thumbnails = true
 [effects]
 visual = true
 sound = true
+volume = 100
 
 [preview.window]
 mode = "floating"
@@ -113,6 +114,7 @@ thumbnails = true
 [effects]
 visual = true
 sound = true
+volume = 100
 
 [preview.window]
 mode = "floating"
@@ -185,20 +187,24 @@ enabled. On Mako, thumbnail size depends on notification daemon settings such as
 max-icon-size.
 
 `effects.visual` controls the animation after a capture and `effects.sound` its
-sound. Both are also in Settings. Captures with `--headless` never play either,
-and the animation is skipped when GTK's `gtk-enable-animations` is off. Versions
-older than the `[effects]` section refuse a file that has it with
-`ERR_CONFIG_INVALID`; delete the section to go back to one.
+sound. `effects.volume` goes from 0, silent, to 100. All three are also in
+Settings, which can play the effect before saving. Captures with `--headless`
+never play it, and the animation is skipped when GTK's `gtk-enable-animations` is
+off. Versions older than the `[effects]` section refuse a file that has it with
+`ERR_CONFIG_INVALID`, so Shaula writes it only once one of its keys differs from
+the default; delete the section to go back to one of them.
 
-To use other sounds, put `snipe.ogg` (areas) and `burst.ogg` (whole screens and
-windows) in a `sounds` folder next to `config.toml`, usually
-`~/.config/shaula/sounds`. A missing file falls back to Shaula's own. Counted
-from the start of the sound, the needle of an area leaves at 110 ms and lands at
-155 ms, and the flash of a whole screen comes at 220 ms.
+To use other sounds, put `snipe.ogg` (areas) and `burst.ogg` (whole screens) in a
+`sounds` folder next to `config.toml`, usually `~/.config/shaula/sounds`. A
+missing file falls back to Shaula's own. Counted from the start of the sound, the
+needle of an area leaves at 110 ms and lands at 190 ms, and the flash of a whole
+screen comes at 220 ms. The picture ends at 340 ms and 520 ms. A sound can last
+longer, until the next capture ends it.
 
-Turn both off from the terminal:
+From the terminal:
 
 ```bash
+shaula config save --effects-volume 40 --json
 shaula config save --effects-visual false --effects-sound false --json
 ```
 

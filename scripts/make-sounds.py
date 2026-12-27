@@ -12,7 +12,7 @@ import numpy as np
 from scipy import signal
 
 RATE = 48000
-NEEDLE_AT, NEEDLE_LAND = 0.110, 0.155
+NEEDLE_AT, NEEDLE_LAND = 0.110, 0.190
 BURST_AT = 0.220
 OUT = pathlib.Path(__file__).resolve().parent.parent / "data/sounds"
 rng = np.random.default_rng(11)
@@ -73,8 +73,9 @@ def put(track, x, at, pan):
     track[i:i + n, 1] += x[:n] * np.sin(angle)
 
 
-def finish(track, name, peak):
-    """A small bright room, then a peak in dBFS and a clean end.
+def finish(track, name, peak, tail):
+    """A small bright room, then a peak in dBFS and a fade over the last `tail`
+    seconds: the picture is over in half a second, and the sound soon after.
 
     Quiet on purpose: this plays over whatever the user is listening to.
     """
@@ -84,8 +85,8 @@ def finish(track, name, peak):
         room = band(rng.standard_normal(t.size), 900, 9000) * np.exp(-t / 0.13)
         wet[:, side] = signal.fftconvolve(track[:, side], room / np.sqrt(np.sum(room ** 2)))[: track.shape[0]]
     mix = np.tanh((track + 0.16 * wet) * 1.1)
-    fade = int(0.12 * RATE)
-    mix[-fade:] *= np.linspace(1, 0, fade)[:, None] ** 2
+    fade = int(tail * RATE)
+    mix[-fade:] *= np.cos(np.linspace(0, np.pi / 2, fade))[:, None] ** 2
     mix *= 10 ** (peak / 20) / np.max(np.abs(mix))
     raw = (mix * 32767).astype("<i2").tobytes()
     subprocess.run(
@@ -95,19 +96,19 @@ def finish(track, name, peak):
 
 
 def snipe():
-    track = np.zeros((int(1.15 * RATE), 2))
+    track = np.zeros((int(0.62 * RATE), 2))
     put(track, charge(NEEDLE_AT), 0, 0.25)
     put(track, shot(), NEEDLE_AT, 0.15)
     put(track, impact(), NEEDLE_LAND, 0)
-    finish(track, "snipe.ogg", -11)
+    finish(track, "snipe.ogg", -9, 0.34)
 
 
 def burst():
-    track = np.zeros((int(1.5 * RATE), 2))
+    track = np.zeros((int(0.72 * RATE), 2))
     put(track, charge(BURST_AT), 0, 0)
     put(track, shot(), BURST_AT, 0)
     put(track, impact(1.6), BURST_AT, 0)
-    finish(track, "burst.ogg", -10)
+    finish(track, "burst.ogg", -8, 0.38)
 
 
 if __name__ == "__main__":

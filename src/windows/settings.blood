@@ -3,7 +3,7 @@ namespace shaula.settings
 enum Act {
     Show, Leave, Refresh, Save, Open, Reset, ResetAnswer, Folder, FolderAnswer
     Menu, Enable, Disable, Configure, SaveKeys, DefaultKeys, Repair, Recheck
-    AddWidget, RemoveWidget
+    AddWidget, RemoveWidget, TryArea, TryScreen
 }
 
 const MODES: [(str, shaula.Mode); 4] = [
@@ -33,6 +33,9 @@ struct Form {
     thumbnails: ui.Obj
     visual: ui.Obj
     sound: ui.Obj
+    volume: ui.Obj
+    /// Plays what the three controls above say, saved or not.
+    trials: ui.Obj
 }
 
 struct Keys {
@@ -118,6 +121,8 @@ priv fn App.take(mut a: App, act: Act, hit: ui.Hit) needs { shaula.Sys, ui.Gtk }
             if asked { a.say("Desktop shortcut configuration requested.", false) }
         }
         .SaveKeys => a.save_keys()
+        .TryArea => a.try_effect(true)
+        .TryScreen => a.try_effect(false)
         .DefaultKeys => {
             a.keys.fill(shaula.default_triggers())
             a.say("Default shortcuts loaded. Select Save Bindings to apply them.", false)
@@ -252,6 +257,7 @@ priv fn Form.fill(f: Form, c: shaula.Config) needs { ui.Gtk } {
     ui.Gtk.toggle_set(f.thumbnails, c.notify_thumbnails)
     ui.Gtk.toggle_set(f.visual, c.effect_visual)
     ui.Gtk.toggle_set(f.sound, c.effect_sound)
+    ui.Gtk.range_set(f.volume, c.effect_volume.to_f64())
     f.refresh()
 }
 
@@ -292,15 +298,35 @@ priv fn Form.read(f: Form, old: shaula.Config) -> shaula.Config needs { ui.Gtk }
     c.notify_thumbnails = ui.Gtk.toggle_on(f.thumbnails)
     c.effect_visual = ui.Gtk.toggle_on(f.visual)
     c.effect_sound = ui.Gtk.toggle_on(f.sound)
+    c.effect_volume = std.f64.round(std.f64.clamp(ui.Gtk.range(f.volume), 0.0, 100.0)).to_u32()
     c
 }
 
+/// Plays the effect as the form has it, on the middle of the screen in use or
+/// over all of it.
+priv fn App.try_effect(a: App, area: bool) needs { shaula.Sys, ui.Gtk } {
+    let screens = ui.screens()
+    if screens.is_empty() { return }
+    let name = shaula.focused_output() ?? ""
+    let (_, first, c) = screens[0]
+    let on = first.clone()
+    for (_, other, cells) in screens { if other == name { on = other.clone(); c = cells } }
+    let (w, h) = (c.w * 2 / 5, c.h * 2 / 5)
+    let middle = shaula.Area { x: c.x + (c.w - w) / 2, y: c.y + (c.h - h) / 2, w: w.to_u32(), h: h.to_u32() }
+    shaula.stop_effect()
+    shaula.start_effect(if area { .Region(middle) } else { .Screen(on) }, a.form.read(a.config))
+}
+
 /// Size and position only mean something for a floating window, and saving
-/// automatically only without a preview to save from.
+/// automatically only without a preview to save from. A silent effect has no
+/// volume, and one with neither part has nothing to try.
 priv fn Form.refresh(f: Form) needs { ui.Gtk } {
     let floating = ui.Gtk.picked(f.window_mode) == 2
     f.size.enable(floating)
     f.position.enable(floating)
+    let loud = ui.Gtk.toggle_on(f.sound)
+    f.volume.enable(loud)
+    f.trials.enable(loud || ui.Gtk.toggle_on(f.visual))
     for row in f.after { row[2].enable(!ui.Gtk.toggle_on(row[0])) }
 }
 
@@ -466,7 +492,7 @@ priv fn line(page: ui.Obj, name: str, more: str, control: ui.Obj, is_toggle: boo
         ui.Gtk.request(control, 46, 26)
         let _ = control.at(.End, .Center)
         // A toggle alone would not fill the slot, and so would not end at its end.
-        ui.Gtk.hexpand(control, !more.is_empty())
+        ui.Gtk.hexpand(control, true)
     } else {
         let _ = control.at(.Fill, .Center).wide()
     }
@@ -520,7 +546,15 @@ priv fn config_sections(mut d: ui.Desk<Act>, page: ui.Obj) -> Form needs { ui.Gt
     title(page, "Effects")
     let visual = line(page, "Capture effect", "A magic circle fires at the area you captured. It never appears in the image.", ui.toggle(false), true)
     let sound = line(page, "Capture sound", "", ui.toggle(false), true)
-    Form { area, window_mode, size, position, focused, close_on_save, after: move after, folder, template, success, errors, thumbnails, visual, sound }
+    for t in [visual, sound] { let _ = d.changed(t, c"notify::active", .Refresh) }
+    let volume = line(page, "Sound volume", "", ui.Gtk.scale_new(0, 0.0, 100.0, 5.0), false)
+    ui.Gtk.request(volume, 220, -1)
+    ui.Gtk.scale_digits(volume, 0)
+    ui.Gtk.scale_shows(volume, true)
+    ui.Gtk.scale_side(volume, 0)
+    let trials = line(page, "Try it", "Plays the effect without capturing or saving anything.",
+        ui.row(8).with(d.click(ui.button("Area"), .TryArea)).with(d.click(ui.button("Fullscreen"), .TryScreen)), false)
+    Form { area, window_mode, size, position, focused, close_on_save, after: move after, folder, template, success, errors, thumbnails, visual, sound, volume, trials }
 }
 
 priv fn shortcuts_section(mut d: ui.Desk<Act>, page: ui.Obj) -> Keys needs { shaula.Sys, ui.Gtk } {

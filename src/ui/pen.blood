@@ -30,6 +30,14 @@ pub struct Extents { pub x_bearing: f64, pub y_bearing: f64, pub w: f64, pub h: 
     Gtk.pen_free(p)
 }
 
+/// Lays one colour over a rectangle. GTK fills it in place, while a `part` of
+/// the same size costs a picture of its own first.
+pub fn Obj.tint(s: Obj, x: f64, y: f64, w: f64, h: f64, r: f64, g: f64, b: f64, a: f64) needs { Gtk } {
+    if a <= 0.0 { return }
+    let at = Box4 { x: x.to_f32(), y: y.to_f32(), w: w.to_f32(), h: h.to_f32() }
+    Gtk.snapshot_tint(s, Tint { r: r.to_f32(), g: g.to_f32(), b: b.to_f32(), a: a.to_f32() }, at)
+}
+
 /// Ends the drawing and puts it in the picture widget.
 pub fn Obj.shown_in(s: Obj, picture: Obj, w: i32, h: i32) needs { Gtk } {
     let size = Box4 { x: w.to_f32(), y: h.to_f32(), w: 0.0, h: 0.0 }
