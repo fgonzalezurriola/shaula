@@ -74,18 +74,28 @@ coding rules.
 ## Capture effect (branch `shaula-magic`)
 
 After a capture Shaula plays the attack of the character it shares its name
-with, Shaula from Re:Zero. For an area, a white-hot magic circle in a pink-lilac
-bloom opens beside it (following S04E13: a thick white band of runes, a lattice
-of eight arcs with beads, a glowing 8-petal flower, and three pentagrams
-outside), a Vol. 21 red laser-pointer dot locks the target centre, and a slender
-white needle with an ice-blue halo ends exactly on that dot and lights the area
-up. A whole screen, or an area that leaves no room beside it,
-is hit head-on: the pure-white geometric targeting reticle from S04E02 (22:16)
-closes on the middle around a tilted white/ice-blue glint, and the hit is one
-quick white flash over everything that was captured, on every screen with
-`all-screens`. Neither leaves an explosion at the target, by the owner's choice.
-The drawing and the sounds are made from scratch; no art or audio of the series
-is in the repository, which is public.
+with, Hell's Snipe of Shaula from Re:Zero, as the anime's season 4 shows it. The
+shapes are measured on these frames, so check them before changing one:
+
+- An area gets a firing circle of episode 13 (13:26 to 13:37) beside it. Three
+  upright stars run around a seed of light, the circle appears at once, and a
+  white needle with a cold halo (episode 2, 19:50) leaves it and ends in the
+  middle of the area, which lights up. Everything inside the circle comes in
+  sixes: petals, pale leaves in line with them, and chains of loops between.
+- A whole screen, or an area that leaves no room beside it, gets what episode 2
+  shows from 22:14.8 on. The wheel of the sight is larger than the screen, so
+  only its sides show: two pentagons 24.5 degrees apart, a circle and writing.
+  Its lens shuts on the middle; then, at 22:17.3, a glint with a slanted and an
+  upright beam; and the hit is one quick white flash over everything that was
+  captured, on every screen with `all-screens`.
+- There is no red point on the target: in the novel (arc 6, chapters 52 and 67)
+  the red light is the eye of the scorpion.
+- By the owner's choice neither leaves an explosion at the target, and the hits
+  are far quicker than in the series.
+
+The drawing and the bundled sounds are made from scratch, the writing is not
+that of the series, and no art or audio of it is in the repository, which is
+public.
 
 - `src/core/effect.blood` starts and ends it, `src/overlay/strike.blood` draws it,
   and `scripts/make-sounds.py` makes `data/sounds/*.ogg`. The script and the
@@ -96,10 +106,13 @@ is in the repository, which is public.
   each other. It lives until both are over, and `effect.lock` holds both ids.
 - Preview opens about 95 ms after the needle lands (measured with a GPU), so the
   light of an area has to be nearly gone by then.
-- The overlay paints on the CPU, so a frame costs what its area does. The circle,
-  the light and the shade are drawn once and only turned, stretched and faded
-  after that. Cairo is slow at stretching and fading at once, so `Stamp.press`
-  does one after the other. The flash is a plain GTK colour, not a piece.
+- The overlay paints on the CPU, so a frame costs what its area does: at most
+  17 ms for a whole 1080p screen and about 5 for an area. The circle, the stars, the
+  lens and the light are drawn once and then only turned, stretched and faded.
+  Cairo is slow at stretching and fading at once, so `Stamp.press` does one after
+  the other, and very slow at shrinking a picture with its own choice of filter.
+  The wheel of the sight is cheaper to draw in every frame than to turn as a
+  picture. The flash is a plain GTK colour, not a piece.
 - `sounds/snipe.ogg` and `sounds/burst.ogg` next to the configuration replace the
   bundled ones. Clips cut from the series belong there and never in `data/`.
 - It must never reach an image: it starts after the pixels are taken, and the
