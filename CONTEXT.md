@@ -74,11 +74,12 @@ coding rules.
 ## Capture effect (branch `shaula-magic`)
 
 After a capture Shaula plays the attack of the character it shares its name
-with, Shaula from Re:Zero. For an area, a neon pink-magenta magic circle opens
-beside it (following S04E13, with three outer pentagrams, hexagram lattice,
-beaded spokes and an 8-petal centre), a Vol. 21 red laser-pointer dot locks the
-target centre, and a sharp pure-white needle with an ice-blue halo pierces and
-lights the area up. A whole screen, or an area that leaves no room beside it,
+with, Shaula from Re:Zero. For an area, a white-hot magic circle in a pink-lilac
+bloom opens beside it (following S04E13: a thick white band of runes, a lattice
+of eight arcs with beads, a glowing 8-petal flower, and three pentagrams
+outside), a Vol. 21 red laser-pointer dot locks the target centre, and a slender
+white needle with an ice-blue halo ends exactly on that dot and lights the area
+up. A whole screen, or an area that leaves no room beside it,
 is hit head-on: the pure-white geometric targeting reticle from S04E02 (22:16)
 closes on the middle around a tilted white/ice-blue glint, and the hit is one
 quick white flash over everything that was captured, on every screen with
