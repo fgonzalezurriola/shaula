@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Synthesizes the capture sounds in data/sounds. Needs numpy, scipy and ffmpeg.
 
-Both follow the attack drawn by src/overlay/strike.blood: mana gathers, a beam
-leaves at FIRE and lands LAND later. Keep the times equal to the ones there.
+Both follow the attack drawn by src/overlay/strike.blood: mana gathers, the shot
+leaves and then it lands. Keep the times equal to the ones there.
 Everything is generated here; no recording or anime audio is used.
 """
 import pathlib
@@ -12,7 +12,8 @@ import numpy as np
 from scipy import signal
 
 RATE = 48000
-FIRE, LAND, SALVO_GAP, SALVO = 0.110, 0.045, 0.050, 5
+NEEDLE_AT, NEEDLE_LAND = 0.110, 0.155
+BEAM_AT, BEAM_LAND = 0.260, 0.825
 OUT = pathlib.Path(__file__).resolve().parent.parent / "data/sounds"
 rng = np.random.default_rng(11)
 
@@ -63,6 +64,18 @@ def impact(weight=1.0):
     return (weight * (thump * 0.85 + burst * 0.38) + glass * 0.13) * np.minimum(1, (t[-1] - t) / 0.15)
 
 
+def roar(seconds):
+    """The great beam passing: torn air over a low growl, closing at the end."""
+    t = clock(seconds)
+    p = t / seconds
+    noise = rng.standard_normal(t.size)
+    air = band(noise, 700, 7000) * (0.8 + 0.2 * np.sin(2 * np.pi * 17 * t))
+    growl = band(noise, 45, 190) * 2.6
+    whine = sum(np.sin(2 * np.pi * np.cumsum(hz * (1 + 0.5 * np.sin(np.pi * p))) / RATE) for hz in (1900, 2870)) * 0.10
+    body = air * 0.55 + growl * np.minimum(1, (1 - p) / 0.35) + whine
+    return body * np.minimum(1, t / 0.006) * np.minimum(1, (seconds - t) / 0.03)
+
+
 def put(track, x, at, pan):
     """Adds x at a time in seconds; pan goes from -1, left, to 1, right."""
     i = int(at * RATE)
@@ -95,23 +108,22 @@ def finish(track, name, peak):
 
 def snipe():
     track = np.zeros((int(1.15 * RATE), 2))
-    put(track, charge(FIRE), 0, 0.25)
-    put(track, shot(), FIRE, 0.15)
-    put(track, impact(), FIRE + LAND, 0)
+    put(track, charge(NEEDLE_AT), 0, 0.25)
+    put(track, shot(), NEEDLE_AT, 0.15)
+    put(track, impact(), NEEDLE_LAND, 0)
     finish(track, "snipe.ogg", -11)
 
 
-def salvo():
-    track = np.zeros((int(1.45 * RATE), 2))
-    put(track, charge(FIRE), 0, 0)
-    for i in range(SALVO):
-        at, pan = FIRE + i * SALVO_GAP, -0.7 + 1.4 * i / (SALVO - 1)
-        put(track, shot() * (0.62 + 0.06 * i), at, pan)
-        put(track, impact(0.45 if i < SALVO - 1 else 1.0) * (0.55 if i < SALVO - 1 else 1.0), at + LAND, pan * 0.6)
-    finish(track, "salvo.ogg", -14)
+def beam():
+    track = np.zeros((int(2.0 * RATE), 2))
+    put(track, charge(BEAM_AT) * 0.8, 0, -0.5)
+    put(track, shot() * 0.8, BEAM_AT, -0.3)
+    put(track, roar(BEAM_LAND - BEAM_AT) * 0.55, BEAM_AT, 0)
+    put(track, impact(1.5), BEAM_LAND, 0)
+    finish(track, "beam.ogg", -11)
 
 
 if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     snipe()
-    salvo()
+    beam()

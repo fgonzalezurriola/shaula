@@ -190,10 +190,11 @@ and the animation is skipped when GTK's `gtk-enable-animations` is off. Versions
 older than the `[effects]` section refuse a file that has it with
 `ERR_CONFIG_INVALID`; delete the section to go back to one.
 
-To use other sounds, put `snipe.ogg` (areas) and `salvo.ogg` (whole screens and
+To use other sounds, put `snipe.ogg` (areas) and `beam.ogg` (whole screens and
 windows) in a `sounds` folder next to `config.toml`, usually
-`~/.config/shaula/sounds`. A missing file falls back to Shaula's own. The needle
-leaves 110 ms after the sound starts and lands 45 ms later.
+`~/.config/shaula/sounds`. A missing file falls back to Shaula's own. Counted
+from the start of the sound, the needle of an area leaves at 110 ms and lands at
+155 ms, and the beam of a screen leaves at 260 ms and lands at 825 ms.
 
 Turn both off from the terminal:
 
