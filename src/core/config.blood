@@ -31,9 +31,14 @@ pub struct Config {
     pub notify_errors: bool = true
     pub notify_thumbnails: bool = true
     pub effect_visual: bool = true
+    /// The light of the hit, for people whom sudden light bothers.
+    pub effect_flash: bool = true
     pub effect_sound: bool = true
-    /// From 0 to 100.
-    pub effect_volume: u32 = 100
+    /// From 0 to 100, which plays the clip as it is.
+    pub effect_volume: u32 = 50
+    /// Which captures get the effect: of a region, or of whole screens.
+    pub effect_area: bool = true
+    pub effect_fullscreen: bool = true
     pub window_mode: str = "floating"
     pub focused: bool = true
     pub close_on_save: bool = true
@@ -56,7 +61,7 @@ pub fn Config.for_mode(c: Config, m: Mode) -> After { c.after[m.index()] }
 /// Every key in the order the file has them, and the `config save` flag that
 /// sets it. Reading, writing and the flags all go through this table, so a
 /// key cannot exist in only one of them.
-priv const KEYS: [(str, str); 30] = [
+priv const KEYS: [(str, str); 33] = [
     ("capture.region_capture_mode", "--region-mode")
     ("capture.after.save_folder", "--save-folder")
     ("capture.after.filename_template", "--filename-template")
@@ -76,8 +81,11 @@ priv const KEYS: [(str, str); 30] = [
     ("notifications.errors", "--notifications-errors")
     ("notifications.thumbnails", "--notifications-thumbnails")
     ("effects.visual", "--effects-visual")
+    ("effects.flash", "--effects-flash")
     ("effects.sound", "--effects-sound")
     ("effects.volume", "--effects-volume")
+    ("effects.area", "--effects-area")
+    ("effects.fullscreen", "--effects-fullscreen")
     ("preview.window.mode", "--preview-mode")
     ("preview.window.focused", "--focused")
     ("preview.window.close_preview_on_save", "--close-preview-on-save")
@@ -169,7 +177,10 @@ pub fn Config.put(mut c: Config, path: str, raw: str) -> bool {
         "notifications.errors" => { let .Some(v) = on else { return false }; c.notify_errors = v }
         "notifications.thumbnails" => { let .Some(v) = on else { return false }; c.notify_thumbnails = v }
         "effects.visual" => { let .Some(v) = on else { return false }; c.effect_visual = v }
+        "effects.flash" => { let .Some(v) = on else { return false }; c.effect_flash = v }
         "effects.sound" => { let .Some(v) = on else { return false }; c.effect_sound = v }
+        "effects.area" => { let .Some(v) = on else { return false }; c.effect_area = v }
+        "effects.fullscreen" => { let .Some(v) = on else { return false }; c.effect_fullscreen = v }
         "effects.volume" => { let .Some(n) = int32(raw) else { return false }; if n < 0 || n > 100 { return false }; c.effect_volume = n.to_u32() }
         "preview.window.focused" => { let .Some(v) = on else { return false }; c.focused = v }
         "preview.window.close_preview_on_save" => { let .Some(v) = on else { return false }; c.close_on_save = v }
@@ -206,7 +217,10 @@ pub fn Config.at(c: Config, path: str) -> Option<str> {
         "notifications.errors" => .Some("${c.notify_errors}")
         "notifications.thumbnails" => .Some("${c.notify_thumbnails}")
         "effects.visual" => .Some("${c.effect_visual}")
+        "effects.flash" => .Some("${c.effect_flash}")
         "effects.sound" => .Some("${c.effect_sound}")
+        "effects.area" => .Some("${c.effect_area}")
+        "effects.fullscreen" => .Some("${c.effect_fullscreen}")
         "effects.volume" => .Some("${c.effect_volume}")
         "preview.window.focused" => .Some("${c.focused}")
         "preview.window.close_preview_on_save" => .Some("${c.close_on_save}")

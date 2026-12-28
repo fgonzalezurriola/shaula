@@ -18,9 +18,10 @@ const BURST: Port = Port { x: 0.0, y: 0.0, r: 0.0, to_x: 0.0, to_y: 0.0, at: 220
 struct Port { x: f64, y: f64, r: f64, to_x: f64, to_y: f64, at: f64, land: f64, fade: f64 }
 
 /// The captured area on its screen, and the shot it gets. `head_on` has no
-/// circle beside it: the shot comes straight at the viewer.
+/// circle beside it: the shot comes straight at the viewer. `dark` is a hit
+/// without its flash, for people whom sudden light bothers.
 @derive(Copy)
-struct Strike { x: f64, y: f64, w: f64, h: f64, head_on: bool, shot: Port, art: Art }
+struct Strike { x: f64, y: f64, w: f64, h: f64, head_on: bool, dark: bool = false, shot: Port, art: Art }
 
 /// A square picture, `half` from its middle to a side, and room for a fainter copy.
 @derive(Copy)
@@ -436,10 +437,13 @@ priv fn sight(p: ui.Pen, s: Strike, t: f64) needs { ui.Gtk } {
 }
 
 /// The shot leaving far away, as at 22:17.3 of episode 2: a slanted spindle of
-/// light, then an upright one across it. It opens into the flash.
-priv fn glint(p: ui.Pen, o: Port, art: Art, t: f64) needs { ui.Gtk } {
+/// light, then an upright one across it. It opens into the flash, or dies out
+/// slowly when there is none.
+priv fn glint(p: ui.Pen, s: Strike, t: f64) needs { ui.Gtk } {
+    let (o, art) = (s.shot, s.art)
     let b = o.beat(t)
-    let a = along(160.0, 170.0, b) * (1.0 - along(214.0, 240.0, b))
+    let left = 1.0 - along(214.0, if s.dark { 390.0 } else { 240.0 }, b)
+    let a = along(160.0, 170.0, b) * if s.dark { left * left } else { left }
     if a <= 0.0 { return }
     let first = settle(along(160.0, 210.0, b))
     let second = settle(along(185.0, 215.0, b))
@@ -519,6 +523,7 @@ priv fn spindle(p: ui.Pen, half: f64, up: f64) needs { ui.Gtk } {
 /// light begins a frame early, so that the glint opens into it, and holds for a
 /// moment. Never more than one flash: fast ones can cause seizures.
 priv fn flash(d: ui.Obj, s: Strike, since: f64) needs { ui.Gtk } {
+    if s.dark { return }
     let a = if !s.head_on {
         let left = 1.0 - along(0.0, 130.0, since)
         if since < 0.0 { 0.0 } else { 0.62 * left * left }
@@ -564,11 +569,11 @@ fn Strike.paint(s: Strike, d: ui.Obj, t: f64) needs { ui.Gtk } {
     let since = t - o.land
     if s.head_on {
         // One piece: each costs as much as its area, and here they all overlap.
-        if t < o.at + 60.0 {
+        if t < o.at + if s.dark { 170.0 } else { 60.0 } {
             d.part(s.x, s.y, s.w, s.h) { p =>
                 shade(p, s, t)
                 sight(p, s, t)
-                glint(p, o, s.art, t)
+                glint(p, s, t)
             }
         }
         flash(d, s, since)
@@ -589,7 +594,7 @@ enum Beat { Frame(u64), Late }
 @derive(Copy)
 struct Stage { window: ui.Obj, canvas: ui.Obj, at: Spot, size: Spot, scale: i32 }
 
-/// `shaula-overlay --strike WHAT [--volume N] [--no-picture]` plays the effect
+/// `shaula-overlay --strike WHAT [--volume N] [--no-picture] [--no-flash]` plays the effect
 /// over the desktop and exits 0. WHAT is `X,Y WxH` in the global layout, the name
 /// of an output, or `all`; the volume goes from 0, silent and the default, to 100.
 /// Nothing waits for this process: it takes no input, and says nothing when it
@@ -604,14 +609,14 @@ fn strike(args: Vec<str>) -> u8 needs { shaula.Sys, ui.Gtk, Layer, std.Unsafe } 
     // about 60 ms until it shows a frame: started together, they agree.
     let sound = shaula.start_sound(if area.len() == 4 { "snipe.ogg" } else { "burst.ogg" }, std.num.min(volume, 100))
     if sound is .Some(child) { let _ = shaula.sign_effect(playing, child.pid()) }
-    if !args.contains("--no-picture") { play(what, area) }
+    if !args.contains("--no-picture") { play(what, area, args.contains("--no-flash")) }
     // The lock lasts as long as the sound, so the next capture can end it.
     if move sound is .Some(child) { let _ = try std.sys.IoChild.wait(move child) }
     std.sys.close_quiet(move playing)
     0
 }
 
-priv fn play(what: str, area: Vec<i32>) needs { shaula.Sys, ui.Gtk, Layer, std.Unsafe } {
+priv fn play(what: str, area: Vec<i32>, dark: bool) needs { shaula.Sys, ui.Gtk, Layer, std.Unsafe } {
     let .Some(desk) = ui.open_desk<Beat>() else { return }
     // GTK's own switch for people who asked for less motion.
     if !Layer.supported() || ui.Gtk.settings().number("gtk-enable-animations") == 0 { return }
@@ -637,9 +642,11 @@ priv fn play(what: str, area: Vec<i32>) needs { shaula.Sys, ui.Gtk, Layer, std.U
     let strikes: Vec<Strike> = []
     for s in stages {
         let last = stages[if strikes.is_empty() { 0 } else { strikes.len() - 1 }]
-        strikes.push(if area.len() == 4 { snipe(Region { x: area[0] - s.at.x, y: area[1] - s.at.y, w: area[2], h: area[3] }, s.size, s.scale) }
+        let hit = if area.len() == 4 { snipe(Region { x: area[0] - s.at.x, y: area[1] - s.at.y, w: area[2], h: area[3] }, s.size, s.scale) }
             else if !strikes.is_empty() && last.size == s.size && last.scale == s.scale { strikes[strikes.len() - 1] }
-            else { burst(s.size, s.scale) })
+            else { burst(s.size, s.scale) }
+        hit.dark = dark
+        strikes.push(hit)
     }
     // A screen that is off gives no frames.
     desk.after(3000, .Late)

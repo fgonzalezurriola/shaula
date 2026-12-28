@@ -118,9 +118,12 @@ public.
 - It must never reach an image: it starts after the pixels are taken, and the
   next capture ends one that is still playing, sound included
   (`shaula.stop_effect`).
-- `[effects] visual`, `sound` and `volume` control it, also from Settings, where
-  "Try it" plays the form as it is. `--headless` captures and the contract scripts
-  never play it.
+- `[effects]` controls it, and so does "Capture effect" in Settings, where "Try
+  it" plays the form as it is: `visual`, `flash`, `sound`, `volume`, and `area` and
+  `fullscreen` for the captures that get it. Without `flash` an area only lights
+  its edge, and the glint of a whole screen dies out slowly instead. The volume is
+  50 by default, by the owner's choice, and 100 plays the clip as it is.
+  `--headless` captures and the contract scripts never play it.
 - The C version and older builds refuse a configuration with `[effects]`, so that
   section is written only once one of its keys differs from the default.
 

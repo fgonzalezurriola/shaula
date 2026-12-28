@@ -31,11 +31,21 @@ struct Form {
     success: ui.Obj
     errors: ui.Obj
     thumbnails: ui.Obj
+    effect: Effect
+}
+
+/// The controls of the capture effect.
+@derive(Copy)
+struct Effect {
     visual: ui.Obj
+    flash: ui.Obj
     sound: ui.Obj
     volume: ui.Obj
-    /// Plays what the three controls above say, saved or not.
-    trials: ui.Obj
+    area: ui.Obj
+    fullscreen: ui.Obj
+    /// These play what the controls above say, saved or not.
+    try_area: ui.Obj
+    try_screen: ui.Obj
 }
 
 struct Keys {
@@ -255,9 +265,13 @@ priv fn Form.fill(f: Form, c: shaula.Config) needs { ui.Gtk } {
     ui.Gtk.toggle_set(f.success, c.notify_success)
     ui.Gtk.toggle_set(f.errors, c.notify_errors)
     ui.Gtk.toggle_set(f.thumbnails, c.notify_thumbnails)
-    ui.Gtk.toggle_set(f.visual, c.effect_visual)
-    ui.Gtk.toggle_set(f.sound, c.effect_sound)
-    ui.Gtk.range_set(f.volume, c.effect_volume.to_f64())
+    let e = f.effect
+    ui.Gtk.toggle_set(e.visual, c.effect_visual)
+    ui.Gtk.toggle_set(e.flash, c.effect_flash)
+    ui.Gtk.toggle_set(e.sound, c.effect_sound)
+    ui.Gtk.range_set(e.volume, c.effect_volume.to_f64())
+    ui.Gtk.toggle_set(e.area, c.effect_area)
+    ui.Gtk.toggle_set(e.fullscreen, c.effect_fullscreen)
     f.refresh()
 }
 
@@ -296,9 +310,13 @@ priv fn Form.read(f: Form, old: shaula.Config) -> shaula.Config needs { ui.Gtk }
     c.notify_success = ui.Gtk.toggle_on(f.success)
     c.notify_errors = ui.Gtk.toggle_on(f.errors)
     c.notify_thumbnails = ui.Gtk.toggle_on(f.thumbnails)
-    c.effect_visual = ui.Gtk.toggle_on(f.visual)
-    c.effect_sound = ui.Gtk.toggle_on(f.sound)
-    c.effect_volume = std.f64.round(std.f64.clamp(ui.Gtk.range(f.volume), 0.0, 100.0)).to_u32()
+    let e = f.effect
+    c.effect_visual = ui.Gtk.toggle_on(e.visual)
+    c.effect_flash = ui.Gtk.toggle_on(e.flash)
+    c.effect_sound = ui.Gtk.toggle_on(e.sound)
+    c.effect_volume = std.f64.round(std.f64.clamp(ui.Gtk.range(e.volume), 0.0, 100.0)).to_u32()
+    c.effect_area = ui.Gtk.toggle_on(e.area)
+    c.effect_fullscreen = ui.Gtk.toggle_on(e.fullscreen)
     c
 }
 
@@ -318,15 +336,19 @@ priv fn App.try_effect(a: App, area: bool) needs { shaula.Sys, ui.Gtk } {
 }
 
 /// Size and position only mean something for a floating window, and saving
-/// automatically only without a preview to save from. A silent effect has no
-/// volume, and one with neither part has nothing to try.
+/// automatically only without a preview to save from. The flash is part of the
+/// animation, a silent effect has no volume, and one that never plays has
+/// nothing to try.
 priv fn Form.refresh(f: Form) needs { ui.Gtk } {
     let floating = ui.Gtk.picked(f.window_mode) == 2
     f.size.enable(floating)
     f.position.enable(floating)
-    let loud = ui.Gtk.toggle_on(f.sound)
-    f.volume.enable(loud)
-    f.trials.enable(loud || ui.Gtk.toggle_on(f.visual))
+    let e = f.effect
+    let (seen, loud) = (ui.Gtk.toggle_on(e.visual), ui.Gtk.toggle_on(e.sound))
+    e.flash.enable(seen)
+    e.volume.enable(loud)
+    e.try_area.enable((seen || loud) && ui.Gtk.toggle_on(e.area))
+    e.try_screen.enable((seen || loud) && ui.Gtk.toggle_on(e.fullscreen))
     for row in f.after { row[2].enable(!ui.Gtk.toggle_on(row[0])) }
 }
 
@@ -430,7 +452,7 @@ priv fn App.widget_done(a: App, text: str, bad: bool) needs { shaula.Sys, ui.Gtk
 
 // The window
 
-priv fn build(gtk: ui.Obj, setup: bool, move desk: ui.Desk<Act>) -> App needs { shaula.Sys, ui.Gtk } {
+priv fn build(gtk: ui.Obj, setup: bool, move desk: ui.Desk<Act>) -> App needs { shaula.Sys, ui.Gtk, std.Unsafe } {
     ui.style(CSS)
     let path = shaula.config_path()
     let loaded = try shaula.load_config(path)
@@ -448,7 +470,7 @@ priv fn build(gtk: ui.Obj, setup: bool, move desk: ui.Desk<Act>) -> App needs { 
 
     let page = ui.column(18).class("settings-form").margin(24, 24)
     ui.Gtk.margin_bottom(page, 64)
-    ui.Gtk.request(page, 640, -1)
+    ui.Gtk.request(page, 632, -1)
     let keys = shortcuts_section(mut desk, page)
     let form = config_sections(mut desk, page)
     let widget = noctalia_section(mut desk, page)
@@ -463,7 +485,7 @@ priv fn build(gtk: ui.Obj, setup: bool, move desk: ui.Desk<Act>) -> App needs { 
     broken.show(!usable)
     scroller.show(usable)
 
-    let status = ui.text(if usable { "Changes apply to future preview windows." } else { "Open the config file or reset to defaults." }, true).wide()
+    let status = ui.text(if usable { "Changes apply from the next capture." } else { "Open the config file or reset to defaults." }, true).wide()
     let save = desk.click(ui.button("Save").class("suggested-action"), .Save)
     save.enable(usable)
     let buttons = ui.row(8).at(.End, .Fill).with(desk.click(ui.button("Cancel"), .Leave)).with(save)
@@ -500,7 +522,7 @@ priv fn line(page: ui.Obj, name: str, more: str, control: ui.Obj, is_toggle: boo
     control
 }
 
-priv fn config_sections(mut d: ui.Desk<Act>, page: ui.Obj) -> Form needs { ui.Gtk } {
+priv fn config_sections(mut d: ui.Desk<Act>, page: ui.Obj) -> Form needs { ui.Gtk, std.Unsafe } {
     title(page, "Capture behavior")
     let area = line(page, "Region mode", "", ui.drop_down(["Live", "Frozen"], 0), false)
 
@@ -520,6 +542,8 @@ priv fn config_sections(mut d: ui.Desk<Act>, page: ui.Obj) -> Form needs { ui.Gt
         for x in 0u64..3 { ui.Gtk.grid_put(grid, row[x].at(.Center, .Fill), x.to_i32() + 1, y, 1, 1) }
         after.push(row)
     }
+
+    let effect = effect_section(mut d, page)
 
     title(page, "Preview")
     let window_mode = line(page, "Window mode", "", ui.drop_down(["Auto", "Tiling", "Floating", "Maximized", "Maximized to edges", "Fullscreen"], 0), false)
@@ -542,19 +566,29 @@ priv fn config_sections(mut d: ui.Desk<Act>, page: ui.Obj) -> Form needs { ui.Gt
     let success = line(page, "Show success notifications", "", ui.toggle(false), true)
     let errors = line(page, "Show error notifications", "", ui.toggle(false), true)
     let thumbnails = line(page, "Include thumbnail", "", ui.toggle(false), true)
+    Form { area, window_mode, size, position, focused, close_on_save, after: move after, folder, template, success, errors, thumbnails, effect }
+}
 
-    title(page, "Effects")
-    let visual = line(page, "Capture effect", "A magic circle fires at the area you captured. It never appears in the image.", ui.toggle(false), true)
-    let sound = line(page, "Capture sound", "", ui.toggle(false), true)
-    for t in [visual, sound] { let _ = d.changed(t, c"notify::active", .Refresh) }
-    let volume = line(page, "Sound volume", "", ui.Gtk.scale_new(0, 0.0, 100.0, 5.0), false)
+priv fn effect_section(mut d: ui.Desk<Act>, page: ui.Obj) -> Effect needs { ui.Gtk, std.Unsafe } {
+    title(page, "Capture effect")
+    // The effect obeys this switch of the desktop, so a toggle that seems to do
+    // nothing has to say why.
+    let still = ui.Gtk.settings().number("gtk-enable-animations") == 0
+    let visual = line(page, "Animation", if still { "Your desktop has animations turned off, so only the sound plays." } else { "A magic circle fires at the area you captured. It never appears in the image." }, ui.toggle(false), true)
+    let flash = line(page, "Flash", "Lights up what you captured. Turn it off if sudden light bothers you.", ui.toggle(false), true)
+    let sound = line(page, "Sound", "To use your own, put snipe.ogg (areas) and burst.ogg (screens) in a sounds folder next to config.toml.", ui.toggle(false), true)
+    let volume = line(page, "Volume", "", ui.Gtk.scale_new(0, 0.0, 100.0, 5.0), false)
     ui.Gtk.request(volume, 220, -1)
     ui.Gtk.scale_digits(volume, 0)
     ui.Gtk.scale_shows(volume, true)
     ui.Gtk.scale_side(volume, 0)
-    let trials = line(page, "Try it", "Plays the effect without capturing or saving anything.",
-        ui.row(8).with(d.click(ui.button("Area"), .TryArea)).with(d.click(ui.button("Fullscreen"), .TryScreen)), false)
-    Form { area, window_mode, size, position, focused, close_on_save, after: move after, folder, template, success, errors, thumbnails, visual, sound, volume, trials }
+    let area = line(page, "Play after quick and area captures", "", ui.toggle(false), true)
+    let fullscreen = line(page, "Play after fullscreen and all-screens captures", "", ui.toggle(false), true)
+    for t in [visual, sound, area, fullscreen] { let _ = d.changed(t, c"notify::active", .Refresh) }
+    let try_area = d.click(ui.button("Area"), .TryArea)
+    let try_screen = d.click(ui.button("Fullscreen"), .TryScreen)
+    let _ = line(page, "Try it", "Plays the effect as set here, without capturing or saving anything.", ui.row(8).with(try_area).with(try_screen), false)
+    Effect { visual, flash, sound, volume, area, fullscreen, try_area, try_screen }
 }
 
 priv fn shortcuts_section(mut d: ui.Desk<Act>, page: ui.Obj) -> Keys needs { shaula.Sys, ui.Gtk } {

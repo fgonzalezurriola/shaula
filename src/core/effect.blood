@@ -7,8 +7,9 @@ pub enum Target { Region(Area), Screen(str), Everything }
 /// failure is only a capture without it. One process owns the picture and the
 /// sound, so ending that process is enough to end both.
 pub fn start_effect(at: Target, c: Config) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let wanted = if at is .Region(_) { c.effect_area } else { c.effect_fullscreen }
     let volume = if c.effect_sound { c.effect_volume } else { 0 }
-    if !c.effect_visual && volume == 0 { return }
+    if !wanted || (!c.effect_visual && volume == 0) { return }
     let what = match at {
         .Region(a) => a.text()
         .Screen(name) => name.clone()
@@ -16,6 +17,7 @@ pub fn start_effect(at: Target, c: Config) needs { std.sys.Env, std.sys.Fs, std.
     }
     let argv: Vec<str> = [helper("SHAULA_OVERLAY_HELPER_BIN", "shaula-overlay"), "--strike", what, "--volume", "$volume"]
     if !c.effect_visual { argv.push("--no-picture") }
+    if !c.effect_flash { argv.push("--no-flash") }
     let _ = launch(argv, [])
 }
 
