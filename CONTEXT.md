@@ -550,9 +550,12 @@ workflow replaces those markers only in writable AUR clones before pushing.
 - The navbar and browser favicon both import the canonical application mark from
   `src/preview/icons/hicolor/scalable/apps/shaula.svg`; the landing page no longer
   substitutes a lettermark or simplified favicon for the Shaula brand asset.
-  The canonical SVG is transparent and tightly cropped so desktop shells and
-  web surfaces provide the surrounding background instead of rendering a nested
-  dark tile. Astro emits the imported favicon with a content hash, preventing old
+  The mark is a scorpion tail, for the star at the stinger of Scorpius that
+  gives Shaula its name, around the glint of a spell, inside the corners of a
+  viewfinder. The owner chose it on 2026-12-28 among five proposals made with
+  Gemini; it is redrawn as vectors and copies no art of the series. It brings its
+  own dark tile, because the white glint and corners vanish on light surfaces.
+  `favicon.svg` and the two favicons in `web/public` are copies of it. Astro emits the imported favicon with a content hash, preventing old
   cached lettermark assets from surviving icon changes. Meson uses
   `rsvg-convert` to generate the installed 48, 64, 128, 256, and 512 pixel
   desktop assets from the same source. The browser title remains `Shaula`.
