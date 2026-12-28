@@ -493,6 +493,10 @@ workflow replaces those markers only in writable AUR clones before pushing.
   `Capture, annotate, save, and copy screenshots on Wayland`. It is used for
   desktop metadata, package descriptions, the README opening, and the product
   landing page; the GitHub repository description matches it.
+- `README.md` is a short landing page: what Shaula is, the demo, installation,
+  shortcuts, and a first command. Operational detail (capture routes, `setup`
+  flags, headless errors, Noctalia) goes in `docs/usage.md`. The release contract
+  greps the README for `latest stable release is **vX.Y.Z**`.
 - Issues and PRDs are tracked as scratch files under `.scratch/<feature>/`
   following `docs/agents/issue-tracker.md`; there are no GitHub issues. The
   active roadmap backlog is migrated into `release-validation`,
