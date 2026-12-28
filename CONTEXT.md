@@ -1,6 +1,6 @@
 # Shaula Context
 
-Last updated: 2026-12-26
+Last updated: 2026-12-28
 
 ## Current release
 
@@ -268,6 +268,11 @@ The menu panel was not opened in the nested session, because `noctalia msg
 plugin` needs an `onIpc` callback. Its Luau is unchanged from the hand-made port.
 
 ## Capture latency and overlay targeting
+
+The live and frozen area selectors share the firing circle's white line and
+pink halo. The glow stays outside the crop except for one pixel of white at
+the edge. It is static selection feedback, independent of the post-capture
+animation settings. Fullscreen captures skip the selector.
 
 The frozen overlay background is an uncompressed PNG (`grim -l 0`, grim 1.4+),
 and crops and Preview exports use a fast compression level. On the 1080p

@@ -162,7 +162,7 @@ priv fn head_on(x: f64, y: f64, w: f64, h: f64, times: Port, scale: i32) -> Stri
 
 /// White-hot lines in a pink halo, as in episode 13's firing circles. The halo is
 /// deeper than there, because it is all that shows on white pages.
-priv fn pink_glow(p: ui.Pen, width: f64, a: f64) needs { ui.Gtk } {
+fn pink_glow(p: ui.Pen, width: f64, a: f64) needs { ui.Gtk } {
     for (wide, red, green, blue, part) in [(5.4f64, 0.88f64, 0.40f64, 0.90f64, 0.13f64), (3.8, 0.94, 0.50, 0.93, 0.24), (2.3, 1.0, 0.74, 0.98, 0.72)] {
         p.rgba(red, green, blue, part * a)
         ui.Gtk.line_width(p, width * wide)

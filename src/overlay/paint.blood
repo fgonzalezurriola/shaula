@@ -52,9 +52,22 @@ priv fn paint(p: ui.Pen, a: App) needs { ui.Gtk } {
         p.line(0.0, y + rh + 0.5, w, y + rh + 0.5)
         p.stroke(1.0)
     }
-    p.round(x, y, rw, rh, 2.0)
-    p.rgba(1.0, 1.0, 1.0, 0.85)
-    p.stroke(1.5)
+    p.apart() {
+        // Wind the inner rectangle backwards to keep the halo outside the
+        // crop. One pixel of the white core stays visible at screen edges.
+        if rw > 2.0 && rh > 2.0 {
+            p.rect(0.0, 0.0, w, h)
+            p.rect(x + rw - 1.0, y + 1.0, 2.0 - rw, rh - 2.0)
+            ui.Gtk.clip(p)
+        }
+        p.round(x, y, rw, rh, 2.0)
+        for (width, alpha) in [(20.0f64, 0.04f64), (15.0, 0.08)] {
+            p.rgba(0.88, 0.40, 0.90, alpha)
+            ui.Gtk.line_width(p, width)
+            ui.Gtk.stroke_keep(p)
+        }
+        pink_glow(p, 2.0, 1.0)
+    }
 
     for (g, s) in r.grips() {
         let lit = a.pick.hover == .Some(g)
