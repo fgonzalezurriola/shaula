@@ -136,6 +136,14 @@ Released with Noctalia 5 bar integration through a plugin source (ADR-0006),
 and with Wayland session discovery for shells started outside the desktop
 session, such as agent hosts. See `docs/release-v0.1.13.md`.
 
+## Released: v0.2.0
+
+Rewrote Shaula from C into Blood 0.0.22 (ADR-0007), added the Re:Zero-inspired
+post-capture effect with bundled sounds, Settings controls, and pink-lilac
+selection/hit borders, replaced the application icon with the scorpion-tail
+mark, and streamlined the README. See `docs/release-v0.2.0.md`. GNOME and KDE
+interactive portal journeys remain unvalidated.
+
 ## Current non-goals
 
 - exposing placeholders for unfinished features;

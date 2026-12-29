@@ -1,8 +1,8 @@
 # ADR 0007: Rewrite Shaula in Blood
 
-- Status: Experiment on the `blood` branch, not accepted for `master`
-- Date: 2026-12-26
-- Supersedes, if accepted: ADR-0002
+- Status: Accepted for `master` in `v0.2.0`
+- Date: 2026-12-26 (accepted 2026-12-29)
+- Supersedes: ADR-0002
 
 ## Context
 
@@ -107,8 +107,8 @@ full toolbar. The tests cover less than the C ones did.
 
 ## Returning to C
 
-`master` keeps the C version. Both versions read the same configuration, history,
-and state, with one exception: the `[effects]` section, which Settings and
-`shaula config save` add once one of its keys differs from the default. The C
-version refuses a file with it (`ERR_CONFIG_INVALID`), so delete that section
-first.
+Tag `v0.1.13` keeps the final C version. Both versions read the same
+configuration, history, and state, with one exception: the `[effects]` section,
+which Settings and `shaula config save` add once one of its keys differs from
+the default. The C version refuses a file with it (`ERR_CONFIG_INVALID`), so
+delete that section first before downgrading.

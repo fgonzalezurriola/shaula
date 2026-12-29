@@ -39,13 +39,13 @@ curl -fsSL https://raw.githubusercontent.com/fgonzalezurriola/shaula/master/scri
   | sh -s -- --uninstall
 ```
 
-The latest stable release is **v0.1.13** ([release notes](docs/release-v0.1.13.md)), which is written in C. The code here is its rewrite in [Blood](docs/adr/0007-rewrite-in-blood.md), not released yet.
+The latest stable release is **v0.2.0** ([release notes](docs/release-v0.2.0.md)), rewritten in [Blood](docs/adr/0007-rewrite-in-blood.md).
 
 ## What it does
 
 - **Automatic capture route.** Uses `grim` and Shaula's own overlay on Niri, Sway, Hyprland, labwc, Wayfire, and COSMIC, and falls back to the XDG Screenshot portal on GNOME, KDE Plasma, and other Wayland desktops.
 - **Persistent clipboard.** Publishes copied images and text through `wl-copy` so they remain available after Shaula exits.
-- **Capture effect (next release).** A needle of light for areas and a flash for whole screens, with sound, after Shaula's magic in Re:Zero. Settings can lower the volume or turn off the sound, the flash, or all of it.
+- **Capture effect.** A needle of light for areas and a flash for whole screens, with sound, after Shaula's magic in Re:Zero. Settings can lower the volume or turn off the sound, the flash, or all of it.
 - **Preview editor.** Annotate, crop, paste text or images (`Ctrl+Shift+V`), copy, and save to `~/Pictures/shaula`.
 
 <p align="center">

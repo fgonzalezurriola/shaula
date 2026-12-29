@@ -1,6 +1,6 @@
 pkgbase = shaula
 	pkgdesc = Capture, annotate, save, and copy screenshots on Wayland
-	pkgver = 0.1.13
+	pkgver = 0.2.0
 	pkgrel = 1
 	url = https://github.com/fgonzalezurriola/shaula
 	install = shaula.install
@@ -35,7 +35,7 @@ pkgbase = shaula
 	conflicts = shaula-bin
 	noextract = blood-0.0.22-linux-x86_64.tar.gz
 	noextract = blood-0.0.22-linux-arm64.tar.gz
-	source = shaula-0.1.13.tar.gz::https://github.com/fgonzalezurriola/shaula/archive/refs/tags/v0.1.13.tar.gz
+	source = shaula-0.2.0.tar.gz::https://github.com/fgonzalezurriola/shaula/archive/refs/tags/v0.2.0.tar.gz
 	sha256sums = SKIP
 	source_x86_64 = https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz
 	sha256sums_x86_64 = f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b

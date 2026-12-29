@@ -4,14 +4,15 @@ Last updated: 2026-12-29
 
 ## Current release
 
-The current release is **v0.1.13**, written in C on `master`. This branch,
-`shaula-magic`, adds the capture effect on top of `blood`, an unreleased rewrite
-of the same version in Blood; see the next two sections. The earlier v0.1.6
-image-composition proposal is retained only as historical design input in
-`docs/plan-v0.1.6.md`; the bounded composition and expandable-canvas
-implementation is part of this release.
+The current release is **v0.2.0**, written in Blood 0.0.22 on `master`
+(superseding the final C release `v0.1.13`). It ships the Blood rewrite
+(ADR-0007), the post-capture effect with sound and Settings controls, the
+pink-lilac selection and hit borders, the scorpion-tail icon, and the
+streamlined README. The earlier v0.1.6 image-composition proposal is retained
+only as historical design input in `docs/plan-v0.1.6.md`; the bounded
+composition and expandable-canvas implementation is part of this release.
 
-The release notes are in `docs/release-v0.1.13.md`. The release procedure and AUR
+The release notes are in `docs/release-v0.2.0.md`. The release procedure and AUR
 finalization steps are in `docs/releasing.md`.
 
 ADR-0005 records the bounded expandable-canvas contracts for image composition.
@@ -42,12 +43,11 @@ labels while preserving the existing shortcuts and 24-entry history bound.
 The CLI also accepts `shaula run` as a compatibility alias for `shaula launch`;
 the desktop entry continues to use `launch`.
 
-## Blood rewrite (branch `blood`)
+## Blood rewrite (shipped in `v0.2.0`)
 
-This branch replaces all C code with Blood 0.0.22 as an experiment. It is not a
-release and `master` stays in C. ADR-0007 has the decision, the measurements,
-and the risks. `spec/blood-implementation.md` has the packages, build modes, and
-coding rules.
+`v0.2.0` replaces all C code on `master` with Blood 0.0.22; tag `v0.1.13` keeps
+the final C version. ADR-0007 has the decision, the measurements, and the risks.
+`spec/blood-implementation.md` has the packages, build modes, and coding rules.
 
 - Callbacks that GTK reads as `gboolean` return `i32`. Blood's `bool` fills one
   byte and GTK reads four, so a `bool` leaves garbage that only shows in
@@ -71,7 +71,7 @@ coding rules.
 - Not run: the CI and release workflows, the AArch64 build, GNOME, KDE, and
   daily use in a real session.
 
-## Capture effect (branch `shaula-magic`)
+## Capture effect (shipped in `v0.2.0`)
 
 After a capture Shaula plays the attack of the character it shares its name
 with, Hell's Snipe of Shaula from Re:Zero, as the anime's season 4 shows it. The
@@ -701,11 +701,11 @@ Live Niri validation:
 
 GNOME and KDE interactive portal/graphical validation on real desktops is **not
 checked for the current implementation**; see Wayland compatibility for what a
-headless session covered. v0.1.13 ships without claiming those journeys passed.
+headless session covered. v0.2.0 ships without claiming those journeys passed.
 
 ## Release boundary
 
-The `v0.1.13` release commit and tag publish the completed work described above.
+The `v0.2.0` release commit and tag publish the completed work described above.
 The release workflow gates publication on optimized x86_64 and QEMU-backed
-AArch64 archives. GNOME and KDE portal journeys remain unvalidated, and v0.1.13
+AArch64 archives. GNOME and KDE portal journeys remain unvalidated, and v0.2.0
 does not claim that they passed.

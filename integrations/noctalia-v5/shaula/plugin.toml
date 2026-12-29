@@ -5,7 +5,7 @@
 
 id = "fgonzalezurriola/shaula"
 name = "Shaula"
-version = "0.1.13"
+version = "0.2.0"
 # Level 42 (Noctalia 5.4) added height = "content" and max_height for panels.
 plugin_api = 42
 author = "fgonzalezurriola"
