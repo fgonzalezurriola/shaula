@@ -191,18 +191,6 @@ priv fn white_glow(p: ui.Pen, width: f64, a: f64) needs { ui.Gtk } {
     p.stroke(width)
 }
 
-/// White with a cold halo that stays legible on light pages.
-priv fn ice_glow(p: ui.Pen, width: f64, a: f64) needs { ui.Gtk } {
-    p.rgba(0.24, 0.56, 0.96, 0.30 * a)
-    ui.Gtk.line_width(p, width * 4.8)
-    ui.Gtk.stroke_keep(p)
-    p.rgba(0.76, 0.92, 1.0, 0.64 * a)
-    ui.Gtk.line_width(p, width * 2.2)
-    ui.Gtk.stroke_keep(p)
-    p.rgba(1.0, 1.0, 1.0, 0.98 * a)
-    p.stroke(width)
-}
-
 /// The star drawn in one line, standing on two of its points.
 priv fn pentagram(p: ui.Pen, r: f64) needs { ui.Gtk } { corners(p, r, 0.0, 2) }
 
@@ -544,23 +532,35 @@ priv fn shade(p: ui.Pen, s: Strike, t: f64) needs { ui.Gtk } {
     }
 }
 
+/// Strokes the captured region's border with the firing circle's pink-lilac glow.
+priv fn frame_stroke(p: ui.Pen, s: Strike, edge: f64) needs { ui.Gtk } {
+    let width = 0.8 + 1.8 * edge
+    p.round(s.x, s.y, s.w, s.h, 2.0)
+    for (wide, alpha) in [(8.5f64, 0.05f64), (6.5, 0.10)] {
+        p.rgba(0.88, 0.40, 0.90, alpha * edge)
+        ui.Gtk.line_width(p, width * wide)
+        ui.Gtk.stroke_keep(p)
+    }
+    pink_glow(p, width, edge)
+}
+
 /// The glow on the frame of a region, in four strips that leave its middle alone.
 priv fn frame(d: ui.Obj, s: Strike, since: f64) needs { ui.Gtk } {
     let left = 1.0 - along(0.0, s.shot.fade - 10.0, since)
     let edge = left * left
     if since < 0.0 || edge <= 0.0 { return }
-    let m = 8.0
+    let m = 13.0
+    if s.w <= 2.0 * m || s.h <= 2.0 * m {
+        d.part(s.x - m, s.y - m, s.w + 2.0 * m, s.h + 2.0 * m) { p => frame_stroke(p, s, edge) }
+        return
+    }
     for (x, y, w, h) in [
         (s.x - m, s.y - m, s.w + 2.0 * m, 2.0 * m)
         (s.x - m, s.y + s.h - m, s.w + 2.0 * m, 2.0 * m)
         (s.x - m, s.y + m, 2.0 * m, s.h - 2.0 * m)
         (s.x + s.w - m, s.y + m, 2.0 * m, s.h - 2.0 * m)
     ] {
-        if h <= 0.0 { continue }
-        d.part(x, y, w, h) { p =>
-            p.round(s.x, s.y, s.w, s.h, 2.0)
-            ice_glow(p, 0.6 + 1.6 * edge, edge)
-        }
+        d.part(x, y, w, h) { p => frame_stroke(p, s, edge) }
     }
 }
 

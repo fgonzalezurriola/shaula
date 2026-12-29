@@ -1,6 +1,6 @@
 # Shaula Context
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 
 ## Current release
 
@@ -80,8 +80,9 @@ shapes are measured on these frames, so check them before changing one:
 - An area gets a firing circle of episode 13 (13:26 to 13:37) beside it. Three
   upright stars run around a seed of light, the circle appears at once, and a
   white needle with a cold halo (episode 2, 19:50) leaves it and ends in the
-  middle of the area, which lights up. Everything inside the circle comes in
-  sixes: petals, pale leaves in line with them, and chains of loops between.
+  middle of the area, which lights up inside a pink-lilac glowing frame matching
+  the circle. Everything inside the circle comes in sixes: petals, pale leaves
+  in line with them, and chains of loops between.
 - A whole screen, or an area that leaves no room beside it, gets what episode 2
   shows from 22:14.8 on. The wheel of the sight is larger than the screen, so
   only its sides show: two pentagons 24.5 degrees apart, a circle and writing.
